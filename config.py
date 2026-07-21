@@ -36,6 +36,13 @@ MIN_ACCEPT_CONFIDENCE = 0.35   # DÜZELTME: eskiden çok sıkıydı (0.45 + rege
 # "Plaka hiç algılanmıyor" sorununu teşhis etmek için açın.
 DEBUG_OCR = True
 
+# Hata ayıklama: True yapınca OCR'a verilen her aday görüntü diske PNG olarak
+# kaydedilir. Loglara güvenmek yerine plakanın gerçekten o kutucuklarda
+# olup olmadığını GÖZLE görmek için bunu açıp DEBUG_CROPS_DIR klasörüne bakın.
+DEBUG_SAVE_CROPS = True
+DEBUG_CROPS_DIR = str(BASE_DIR / "debug_crops")
+DEBUG_MAX_SAVED_CROPS = 300  # disk taşmasın diye üst sınır
+
 # Çok Dilli Esnek Plaka Filtresi (Türk, Alman, Arap vb.)
 PLATE_RE = re.compile(
     r"^(?:"
