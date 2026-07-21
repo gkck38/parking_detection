@@ -1,0 +1,19 @@
+﻿# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+otopark_env/
+.venv/
+venv/
+env/
+
+# Local runtime I/O
+input/
+output/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
