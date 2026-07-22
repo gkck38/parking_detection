@@ -73,63 +73,62 @@ def _group_fragments_into_lines(fragments):
 
 def extract_plate_text_from_results(results):
     """
-    DÜZELTME (parçalanmış okuma): EasyOCR bir plakayı '34' + 'ABC' + '123' gibi
-    ayrı kelimelere bölebiliyor. Eskiden her parça TEK BAŞINA değerlendiriliyor,
-    4 karakterden kısa oldukları için hepsi elenip plaka hiç okunmamış gibi
-    görünüyordu (loglardaki '34' conf=0.96, 'ABC' conf=0.52, '123' conf=1.00
-    ayrı ayrı reddediliyordu — oysa birleşince '34ABC123' kusursuz bir plaka).
-    Artık aynı satırdaki parçalar soldan sağa birleştirilip TEK aday olarak
-    değerlendiriliyor. Tek parça hâlinde gelen okumalar da (eski davranış)
-    ayrıca yedek aday olarak değerlendirmeye alınıyor.
+    DÜZELTME (blok blok değerlendirme): Eskiden hem birleştirilmiş satırlar
+    hem de her bir parça AYRI AYRI adaylar olarak kurallardan geçiriliyordu.
+    Bu, iki soruna yol açıyordu:
+      1) Her parça tek başına çok kısa kalıp "uzunluk uygun değil" diye eleniyordu.
+      2) Türk formatına (\\d{2}[A-Z]{1,3}\\d{2,4}) uymayan (Arap/Alman/başka
+         ülke) plakalar, format eşleşmediği için 0.75 gibi çok yüksek bir
+         güven barajına takılıp reddediliyordu.
+    Artık bölgedeki TÜM okumalar (satır satır, yukarıdan aşağıya, her satır
+    içinde soldan sağa) TEK BİR BÜTÜN metin hâlinde birleştiriliyor ve sadece
+    bu bütün, TEK bir aday olarak değerlendiriliyor. Format regex'i artık
+    zorunlu bir kapı değil — eşleşirse gereken güven eşiği biraz düşürülüyor,
+    eşleşmezse (Türk olmayan format) normal eşik yeterli oluyor.
     """
     if not results:
         return None, -1.0
 
     fragments = _fragments_from_results(results)
-    lines = _group_fragments_into_lines(fragments)
+    if not fragments:
+        return None, -1.0
 
-    candidates = []  # (text, confidence)
-    for line in lines:
-        if len(line) < 2:
-            continue  # tek parçalık satırlar zaten aşağıda ayrıca deneniyor
-        merged_text = "".join(f["text"] for f in line)
-        total_chars = sum(max(len(f["text"]), 1) for f in line)
-        merged_conf = sum(f["conf"] * max(len(f["text"]), 1) for f in line) / max(total_chars, 1)
-        candidates.append((merged_text, merged_conf))
+    lines = _group_fragments_into_lines(fragments)  # yukarıdan aşağıya, her satır soldan sağa
 
-    for frag in fragments:
-        candidates.append((frag["text"], frag["conf"]))
+    whole_text = "".join("".join(f["text"] for f in line) for line in lines)
+    total_chars = sum(max(len(f["text"]), 1) for line in lines for f in line)
+    whole_conf = sum(f["conf"] * max(len(f["text"]), 1) for line in lines for f in line) / max(total_chars, 1)
 
-    best_text, best_confidence = None, -1.0
-    for text, confidence in candidates:
-        normalized = normalize_plate_text(text)
+    normalized = normalize_plate_text(whole_text)
 
-        reason = None
-        if not (4 <= len(normalized) <= 12):
-            reason = f"uzunluk uygun değil ({len(normalized)})"
+    reason = None
+    if not (4 <= len(normalized) <= 12):
+        reason = f"uzunluk uygun değil ({len(normalized)})"
+    else:
+        has_letter = any(ch.isalpha() for ch in normalized)
+        has_digit = any(ch.isdigit() for ch in normalized)
+        if not has_letter or not has_digit:
+            reason = "harf+rakam kombinasyonu yok"
         else:
-            has_letter = any(ch.isalpha() for ch in normalized)
-            has_digit = any(ch.isdigit() for ch in normalized)
-            if not has_letter or not has_digit:
-                reason = "harf+rakam kombinasyonu yok"
-            elif confidence < config.MIN_ACCEPT_CONFIDENCE:
-                reason = f"güven çok düşük ({confidence:.2f})"
-            elif not config.PLATE_RE.match(normalized) and confidence < 0.75:
-                reason = f"format eşleşmedi ve güven yetersiz ({confidence:.2f})"
+            # Format eşleşiyorsa (TR/genel Latin/Arap desenleri) biraz daha
+            # düşük güvenle de kabul ediyoruz; eşleşmiyorsa (farklı/tanınmayan
+            # bir ülke formatı) normal eşik zaten yeterli — artık ekstra
+            # ceza yok.
+            required_conf = config.MIN_ACCEPT_CONFIDENCE
+            if config.PLATE_RE.match(normalized):
+                required_conf = config.MIN_ACCEPT_CONFIDENCE * 0.7
+            if whole_conf < required_conf:
+                reason = f"güven çok düşük ({whole_conf:.2f} < {required_conf:.2f})"
 
-        if reason:
-            if config.DEBUG_OCR:
-                print(f"    [OCR-ELE] '{text}' -> '{normalized}' (conf={confidence:.2f}) : {reason}")
-            continue
-
+    if reason:
         if config.DEBUG_OCR:
-            print(f"    [OCR-ADAY] '{text}' -> '{normalized}' (conf={confidence:.2f})")
+            print(f"    [OCR-ELE] '{whole_text}' -> '{normalized}' (conf={whole_conf:.2f}) : {reason}")
+        return None, -1.0
 
-        if confidence > best_confidence:
-            best_confidence = confidence
-            best_text = normalized
+    if config.DEBUG_OCR:
+        print(f"    [OCR-ADAY] '{whole_text}' -> '{normalized}' (conf={whole_conf:.2f})")
 
-    return best_text, best_confidence
+    return normalized, whole_conf
 
 
 class PlateReader:

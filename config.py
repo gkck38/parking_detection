@@ -6,7 +6,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "yolov8n.pt"
-VIDEO_PATH = BASE_DIR / "input/araba.mp4"
+VIDEO_PATH = BASE_DIR / "input/demo.mp4"
 OUTPUT_PATH = BASE_DIR / "output/car_tracker_final.mp4"
 
 # YOLOv8 / COCO sınıf adı "motorbike" değil "motorcycle"dır.
@@ -31,6 +31,13 @@ MAX_VARIANTS_PER_CANDIDATE = 2
 EARLY_EXIT_CONFIDENCE = 0.80   # Bu güvene ulaşınca aramayı erken kes
 MIN_ACCEPT_CONFIDENCE = 0.35   # DÜZELTME: eskiden çok sıkıydı (0.45 + regex/0.82 şartı),
                                 # gerçek plakalar bu yüzden hiç kabul edilmiyordu.
+
+# DÜZELTME (asla kesinleşmeme sorunu): Bir okuma hem plaka formatına tam
+# uyuyorsa hem de bu kadar yüksek güvenliyse, birkaç kare daha bekleyip
+# örnek biriktirmeye gerek yok — anında kesinleştir. Bu olmadan, her karede
+# biraz farklı gürültülü varyantlar geldiğinde (aynı string hiç tekrar
+# etmediğinde) oylama asla konsensüse ulaşamıyordu.
+INSTANT_CONFIRM_CONFIDENCE = 0.70
 
 # Hata ayıklama: True yapınca her OCR denemesi (bulunamasa/elense bile) konsola yazılır.
 # "Plaka hiç algılanmıyor" sorununu teşhis etmek için açın.

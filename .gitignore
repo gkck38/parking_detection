@@ -17,3 +17,4 @@ output/
 .DS_Store
 Thumbs.db
 .vscode/
+debug_crops/

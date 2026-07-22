@@ -33,21 +33,55 @@ class PlateHistory:
             self.samples = self.samples[-config.SAMPLE_WINDOW:]
 
     def stable_candidate(self, minimum_samples: int, min_consensus_ratio: float = config.MIN_CONSENSUS_RATIO):
+        """
+        DÜZELTME (asla konsensüse ulaşmama): Eskiden sadece TAM OLARAK AYNI
+        string'in kaç kere tekrar ettiğine bakılıyordu. Ama her karede OCR
+        biraz farklı gürültülü bir varyant üretebiliyor ('34BC123', '3448C123',
+        '48BL23', '34ABC123', '3ABC123' gibi) — bunların hiçbiri birebir
+        tekrar etmediğinde oylar hiç birikmiyor, plaka asla kesinleşmiyordu.
+
+        Artık: önce örnekler arasında en sık geçen UZUNLUK belirleniyor
+        (ağırlıklı), sonra o uzunluktaki örnekler arasında POZİSYON POZİSYONA
+        çoğunluk oylaması yapılıyor (her karakter konumu için en çok ağırlık
+        alan karakter seçiliyor). Böylece hiçbir tekil okuma tam doğru
+        olmasa bile, çoğunluk doğru karakterleri birleştirerek doğru plakayı
+        yeniden inşa edebiliyoruz.
+        """
         if len(self.samples) < minimum_samples:
             return None
 
-        weights = {}
+        def sample_weight(text: str, conf: float) -> float:
+            # Format'a uyan örnekler daha güvenilir kabul edilip biraz daha
+            # ağırlıklı oy alır — belirsiz (uzunluk/karakter) durumlarda
+            # doğru plakaya daha hızlı yakınsamayı sağlar.
+            return conf * (1.5 if config.PLATE_RE.match(text) else 1.0)
+
+        length_weights: dict[int, float] = {}
         for text, conf in self.samples:
-            weights[text] = weights.get(text, 0.0) + conf
+            if not text:
+                continue
+            length_weights[len(text)] = length_weights.get(len(text), 0.0) + sample_weight(text, conf)
 
-        best_text = max(weights, key=weights.get)
-        total_weight = sum(weights.values())
-        if total_weight <= 0:
+        if not length_weights:
             return None
 
-        if weights[best_text] / total_weight < min_consensus_ratio:
-            return None
-        return best_text
+        mode_length = max(length_weights, key=length_weights.get)
+        total_weight = sum(length_weights.values())
+        if length_weights[mode_length] / total_weight < min_consensus_ratio:
+            return None  # uzunluk bile henüz istikrarlı değil
+
+        same_length_samples = [(t, c) for t, c in self.samples if len(t) == mode_length]
+
+        reconstructed = []
+        for position in range(mode_length):
+            char_weights: dict[str, float] = {}
+            for text, conf in same_length_samples:
+                ch = text[position]
+                char_weights[ch] = char_weights.get(ch, 0.0) + sample_weight(text, conf)
+            best_char = max(char_weights, key=char_weights.get)
+            reconstructed.append(best_char)
+
+        return "".join(reconstructed)
 
 
 class VehiclePlateStore:
@@ -233,7 +267,16 @@ class VehiclePlateStore:
                 print(f"[OCR] track #{track_id}: '{raw_text}' -> düzeltilmiş '{corrected_plate}' "
                       f"(conf={raw_conf:.2f}, örnek sayısı={len(history.samples)})")
 
-            candidate = history.stable_candidate(config.MIN_PLATE_SAMPLES)
+            # DÜZELTME: format tam uyuyorsa ve güven çok yüksekse, örnek
+            # birikmesini beklemeden anında kesinleştir. Aksi hâlde her
+            # karede biraz farklı gürültülü varyant geldiğinde konsensüs
+            # asla oluşamayıp doğru okuma bile boşa gidiyordu.
+            is_instant_worthy = (
+                raw_conf >= config.INSTANT_CONFIRM_CONFIDENCE
+                and config.PLATE_RE.match(corrected_plate) is not None
+            )
+
+            candidate = corrected_plate if is_instant_worthy else history.stable_candidate(config.MIN_PLATE_SAMPLES)
             if candidate is None:
                 return
 
