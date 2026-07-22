@@ -18,7 +18,7 @@ MAX_OCR_JOBS_IN_FLIGHT = 2  # Aynı anda arka planda bekleyebilecek maksimum OCR
                              # (ana döngünün donmasını engelleyen kuyruk sınırı)
 
 # --- PLAKA KESİNLEŞTİRME ---
-MIN_PLATE_SAMPLES = 3        # Kesinleşme için minimum örnek
+MIN_PLATE_SAMPLES = 2        # Kesinleşme için minimum örnek
 SAMPLE_WINDOW = 10           # Track başına tutulan kayan pencere
 MIN_CONSENSUS_RATIO = 0.55   # Ağırlıklı oylamada en iyi adayın alması gereken min. oran
 
@@ -29,7 +29,7 @@ MAX_CANDIDATE_REGIONS = 2
 MAX_VARIANTS_PER_CANDIDATE = 3
 
 EARLY_EXIT_CONFIDENCE = 0.80   # Bu güvene ulaşınca aramayı erken kes
-MIN_ACCEPT_CONFIDENCE = 0.35   # DÜZELTME: eskiden çok sıkıydı (0.45 + regex/0.82 şartı),
+MIN_ACCEPT_CONFIDENCE = 0.20   # DÜZELTME: eskiden çok sıkıydı (0.45 + regex/0.82 şartı),
                                 # gerçek plakalar bu yüzden hiç kabul edilmiyordu.
 
 # DÜZELTME (asla kesinleşmeme sorunu): Bir okuma hem plaka formatına tam
