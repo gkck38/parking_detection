@@ -6,7 +6,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "yolov8n.pt"
-VIDEO_PATH = BASE_DIR / "input/demo.mp4"
+VIDEO_PATH = BASE_DIR / "input/araba.mp4"
 OUTPUT_PATH = BASE_DIR / "output/car_tracker_final.mp4"
 
 # YOLOv8 / COCO sınıf adı "motorbike" değil "motorcycle"dır.
@@ -26,7 +26,7 @@ MIN_CONSENSUS_RATIO = 0.55   # Ağırlıklı oylamada en iyi adayın alması ger
 # Yavaşlık/donma yaşıyorsanız bu ikisini düşürün (örn. 1, 1).
 # Plaka hiç bulunmuyorsa artırın (örn. 3, 3).
 MAX_CANDIDATE_REGIONS = 2
-MAX_VARIANTS_PER_CANDIDATE = 2
+MAX_VARIANTS_PER_CANDIDATE = 3
 
 EARLY_EXIT_CONFIDENCE = 0.80   # Bu güvene ulaşınca aramayı erken kes
 MIN_ACCEPT_CONFIDENCE = 0.35   # DÜZELTME: eskiden çok sıkıydı (0.45 + regex/0.82 şartı),
@@ -50,13 +50,13 @@ DEBUG_SAVE_CROPS = True
 DEBUG_CROPS_DIR = str(BASE_DIR / "debug_crops")
 DEBUG_MAX_SAVED_CROPS = 300  # disk taşmasın diye üst sınır
 
-# Çok Dilli Esnek Plaka Filtresi (Türk, Alman, Arap vb.)
+# DÜZELTME: Arapça'ya dair her şey kaldırıldı — artık sadece Latin alfabesi.
+# Esnek Latin plaka filtresi (Türk formatı + genel Avrupa/Latin formatları).
 PLATE_RE = re.compile(
     r"^(?:"
     r"\d{2}[A-Z]{1,3}\d{2,4}|"
     r"[A-Z]{1,3}[ -]?[A-Z]{1,2}[ -]?\d{1,4}|"
-    r"[\u0600-\u06FF\d\s-]{4,10}|"
     r"\d{1,5}[ -]?[A-Z]{1,3}|[A-Z]{1,3}[ -]?\d{1,5}"
     r")$",
-    re.UNICODE | re.IGNORECASE
+    re.IGNORECASE
 )

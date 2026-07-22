@@ -22,9 +22,9 @@ import config
 
 
 def normalize_plate_text(text: str) -> str:
-    arabic_to_latin = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-    text = text.translate(arabic_to_latin)
-    return re.sub(r"[^\w]", "", text.upper(), flags=re.UNICODE)
+    # DÜZELTME: Arapça'ya dair her şey kaldırıldı — artık sadece Latin harf/rakam
+    # bırakılıyor, boşluk/tire/noktalama gibi her şey siliniyor.
+    return re.sub(r"[^A-Za-z0-9]", "", text.upper())
 
 
 def _fragments_from_results(results):
@@ -133,7 +133,10 @@ def extract_plate_text_from_results(results):
 
 class PlateReader:
     def __init__(self, device: str):
-        self.reader = easyocr.Reader(["en", "ar"], gpu=(device == "cuda"), verbose=False)
+        # DÜZELTME: Arapça kaldırıldı — "en"+"ar" karışık model, Latin harfleri
+        # (özellikle 'A') Arapça rakamlarıyla (٨=8 gibi) karıştırıyordu.
+        # Artık sadece Latin/İngilizce modeli kullanılıyor, çok daha temiz.
+        self.reader = easyocr.Reader(["en"], gpu=(device == "cuda"), verbose=False)
 
         cascade_path = cv2.data.haarcascades + "haarcascade_russian_plate_number.xml"
         self.plate_cascade = cv2.CascadeClassifier(cascade_path)

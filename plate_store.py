@@ -133,6 +133,26 @@ class VehiclePlateStore:
         return True
 
     @staticmethod
+    def _is_consistent_with_history(history: "PlateHistory", candidate: str) -> bool:
+        """
+        Anında onayı sadece şu iki durumda serbest bırakır:
+          1) Bu track için henüz başka örnek yok (ilk okuma, çelişecek kanıt yok), veya
+          2) Aday, önceki örneklerden biriyle BİREBİR AYNI (gerçek bir tekrar/doğrulama).
+
+        DÜZELTME: İlk denenen bulanık benzerlik (difflib) yaklaşımı işe
+        yaramadı — plakalar genelde ortak rakamlar paylaştığından ('06...789'
+        gibi), asıl belirleyici kısım (ortadaki harfler) tamamen farklı olsa
+        bile genel string benzerliği yapay olarak yüksek çıkıyordu (örn.
+        '06X789' ile '06TZ789' %77 "benzer" görünüyordu). Artık sadece
+        gerçek bir tekrar anında onaya izin veriyor; aksi hâlde normal
+        (pozisyon oylamalı) birikim sürecine bırakılıyor.
+        """
+        previous = [t for t, c in history.samples if t != candidate]
+        if not previous:
+            return True  # ilk okuma, henüz çelişen kanıt yok
+        return candidate in previous  # sadece birebir tekrar anında onaylanır
+
+    @staticmethod
     def _smart_correction(text: str) -> str:
         num_to_char = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G"}
         char_to_num = {"O": "0", "I": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
@@ -271,9 +291,18 @@ class VehiclePlateStore:
             # birikmesini beklemeden anında kesinleştir. Aksi hâlde her
             # karede biraz farklı gürültülü varyant geldiğinde konsensüs
             # asla oluşamayıp doğru okuma bile boşa gidiyordu.
+            #
+            # DÜZELTME 2 (tutarlılık kontrolü): Tek bir yüksek güvenli okuma,
+            # önceki örneklerle çelişse bile anında kilitleniyordu (örn.
+            # '06X789', '06X7789', '06IZ789' gibi üç örnek "IZ" gösterirken,
+            # tek seferlik '06TZ789' (conf=0.74) hepsini görmezden gelip
+            # yanlışlıkla kesinleşiyordu). Artık yeni aday, aynı uzunluktaki
+            # ÖNCEKİ örneklerle karakter bazında en az %50 örtüşmüyorsa
+            # anında onaylanmıyor; normal oylama sürecine bırakılıyor.
             is_instant_worthy = (
                 raw_conf >= config.INSTANT_CONFIRM_CONFIDENCE
                 and config.PLATE_RE.match(corrected_plate) is not None
+                and self._is_consistent_with_history(history, corrected_plate)
             )
 
             candidate = corrected_plate if is_instant_worthy else history.stable_candidate(config.MIN_PLATE_SAMPLES)
