@@ -1,62 +1,214 @@
 """
-Tüm sabitler ve ayarlar burada. Performans/algılama ayarını buradan yapın.
+Akıllı Otopark Kusur Tespit Sistemi - Merkezi Yapılandırma Dosyası
+Tüm modüllerin (YOLO, OCR, OpenCV, ByteTrack, Geometri) parametreleri buradan yönetilir.
 """
+import os
 import re
 from pathlib import Path
+from enum import Enum
 
+# ==========================================
+# 1. PATHS (Dosya ve Dizin Yolları)
+# ==========================================
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "yolov8n.pt"
-VIDEO_PATH = BASE_DIR / "input/araba.mp4"
-OUTPUT_PATH = BASE_DIR / "output/car_tracker_final.mp4"
 
-# YOLOv8 / COCO sınıf adı "motorbike" değil "motorcycle"dır.
-VEHICLE_CLASSES = {"car", "motorcycle", "bus", "truck"}
+INPUT_DIR = BASE_DIR / "input"
+OUTPUT_DIR = BASE_DIR / "output"
+MODEL_DIR = BASE_DIR / "models"
+DEBUG_DIR = BASE_DIR / "debug_crops"
+LOG_DIR = BASE_DIR / "logs"
 
-# --- OCR TETİKLEME ---
-OCR_INTERVAL = 3           # Her N karede bir OCR dener
-MAX_OCR_JOBS_IN_FLIGHT = 2  # Aynı anda arka planda bekleyebilecek maksimum OCR işi
-                             # (ana döngünün donmasını engelleyen kuyruk sınırı)
+# Dizinleri otomatik oluştur
+for d in [INPUT_DIR, OUTPUT_DIR, MODEL_DIR, DEBUG_DIR, LOG_DIR]:
+    d.mkdir(parents=True, exist_ok=True)
 
-# --- PLAKA KESİNLEŞTİRME ---
-MIN_PLATE_SAMPLES = 2        # Kesinleşme için minimum örnek
-SAMPLE_WINDOW = 10           # Track başına tutulan kayan pencere
-MIN_CONSENSUS_RATIO = 0.55   # Ağırlıklı oylamada en iyi adayın alması gereken min. oran
+VIDEO_PATH = str(INPUT_DIR / "araba.mp4")
+OUTPUT_VIDEO_PATH = str(OUTPUT_DIR / "output.mp4")
+MODEL_PATH = str(MODEL_DIR / "yolov8n.pt")
+CASCADE_PATH = "haarcascade_russian_plate_number.xml"
+CSV_LOG_PATH = str(LOG_DIR / "parking_log.csv")
 
-# --- OCR ARAMA DERİNLİĞİ (performans <-> doğruluk dengesi) ---
-# Yavaşlık/donma yaşıyorsanız bu ikisini düşürün (örn. 1, 1).
-# Plaka hiç bulunmuyorsa artırın (örn. 3, 3).
-MAX_CANDIDATE_REGIONS = 2
-MAX_VARIANTS_PER_CANDIDATE = 3
+# ==========================================
+# 2. MODEL & DETECTION (YOLO Ayarları)
+# ==========================================
+YOLO_IMAGE_SIZE = 640
+YOLO_CONFIDENCE = 0.35
+YOLO_IOU = 0.50
+YOLO_MAX_DET = 300
 
-EARLY_EXIT_CONFIDENCE = 0.80   # Bu güvene ulaşınca aramayı erken kes
-MIN_ACCEPT_CONFIDENCE = 0.20   # DÜZELTME: eskiden çok sıkıydı (0.45 + regex/0.82 şartı),
-                                # gerçek plakalar bu yüzden hiç kabul edilmiyordu.
+VEHICLE_CLASS_IDS = {
+    2: "car",
+    3: "motorcycle",
+    5: "bus",
+    7: "truck"
+}
+VEHICLE_CLASSES = set(VEHICLE_CLASS_IDS.values())
 
-# DÜZELTME (asla kesinleşmeme sorunu): Bir okuma hem plaka formatına tam
-# uyuyorsa hem de bu kadar yüksek güvenliyse, birkaç kare daha bekleyip
-# örnek biriktirmeye gerek yok — anında kesinleştir. Bu olmadan, her karede
-# biraz farklı gürültülü varyantlar geldiğinde (aynı string hiç tekrar
-# etmediğinde) oylama asla konsensüse ulaşamıyordu.
+# ==========================================
+# 3. TRACKING (ByteTrack Ayarları)
+# ==========================================
+TRACK_BUFFER = 60
+MATCH_THRESHOLD = 0.8
+TRACK_TIMEOUT = 8
+MIN_TRACK_FRAMES = 5
+
+# ==========================================
+# 4. OCR (Optik Karakter Tanıma ve Karar Motoru)
+# ==========================================
+OCR_INTERVAL = 1
+MAX_OCR_JOBS_IN_FLIGHT = 5
+MIN_PLATE_SAMPLES = 1
+SAMPLE_WINDOW = 10
+MIN_CONSENSUS_RATIO = 0.40
+
+OCR_MIN_CONFIDENCE = 0.20
+OCR_LOCK_CONFIDENCE = 0.94
+OCR_MAX_ATTEMPT = 3
+OCR_RETRY_DELAY = [5, 10, 15]
+OCR_HISTORY_SIZE = 20
+OCR_MIN_PLATE_SCORE = 15.0
+
+EARLY_EXIT_CONFIDENCE = 0.70   
+MIN_ACCEPT_CONFIDENCE = 0.20   
 INSTANT_CONFIRM_CONFIDENCE = 0.70
 
-# Hata ayıklama: True yapınca her OCR denemesi (bulunamasa/elense bile) konsola yazılır.
-# "Plaka hiç algılanmıyor" sorununu teşhis etmek için açın.
+# ==========================================
+# 5. PLATE DETECTION (Geometrik Sınırlar)
+# ==========================================
+MIN_PLATE_WIDTH = 30
+MIN_PLATE_HEIGHT = 10
+MAX_PLATE_ANGLE = 30
+MIN_ASPECT_RATIO = 1.5
+MAX_ASPECT_RATIO = 7.0
+MAX_CANDIDATES = 3
+MAX_CANDIDATE_REGIONS = 3
+MAX_VARIANTS_PER_CANDIDATE = 3
+
+# ==========================================
+# 6. IMAGE PROCESSING (Görüntü Ön İşleme)
+# ==========================================
+CLAHE_CLIP = 2.0
+CLAHE_GRID = (8, 8)
+GAUSSIAN_KERNEL = (5, 5)
+BILATERAL_DIAMETER = 9
+BILATERAL_SIGMA_COLOR = 75
+BILATERAL_SIGMA_SPACE = 75
+SHARPEN_WEIGHT = 1.5
+GAMMA = 1.5
+
+# ==========================================
+# 7. VEHICLE COLOR (Araç Rengi Tespit)
+# ==========================================
+COLOR_SAMPLE_FRAMES = 20
+COLOR_LOCK_THRESHOLD = 15
+MIN_COLOR_PIXELS = 300
+HSV_SATURATION_LIMIT = 50
+HSV_VALUE_LIMIT_LOW = 50
+HSV_VALUE_LIMIT_HIGH = 200
+
+COLOR_MAP = {
+    "White": (255, 255, 255),
+    "Black": (30, 30, 30),
+    "Gray": (128, 128, 128),
+    "Blue": (255, 0, 0),
+    "Red": (0, 0, 255),
+    "Green": (0, 255, 0),
+    "Yellow": (0, 255, 255),
+    "Brown": (139, 69, 19),
+    "Silver": (192, 192, 192),
+    "Unknown": (200, 200, 200)
+}
+
+# ==========================================
+# 8. MOTION (Hareket ve Kinematik)
+# ==========================================
+MIN_MOVEMENT = 2.0
+MAX_MOVEMENT = 50.0
+IOU_SKIP_THRESHOLD = 0.92
+CROP_HASH_HISTORY = 10
+
+# ==========================================
+# 9. CACHE & MEMORY (Bellek Yönetimi)
+# ==========================================
+OCR_CACHE_SIZE = 100
+FRAME_CACHE_SIZE = 30
+MAX_TRACK_MEMORY = 500
+
+# ==========================================
+# 10. LOGGING (Kayıt Mekanizmaları)
+# ==========================================
+SAVE_CSV = True
+SAVE_VIDEO = True
+SAVE_DEBUG = False
+SAVE_FAILED_PLATES = False
+SAVE_SUCCESSFUL_PLATES = True
+
+CSV_HEADERS = ["TRACK_ID", "PLATE", "COLOR", "ENTRY_TIME", "EXIT_TIME", "DURATION"]
+
+# ==========================================
+# 11. DEBUG (Görselleştirme Katmanları)
+# ==========================================
 DEBUG_OCR = True
+DEBUG_SAVE_CROPS = False
+DEBUG_CROPS_DIR = str(DEBUG_DIR)
 
-# Hata ayıklama: True yapınca OCR'a verilen her aday görüntü diske PNG olarak
-# kaydedilir. Loglara güvenmek yerine plakanın gerçekten o kutucuklarda
-# olup olmadığını GÖZLE görmek için bunu açıp DEBUG_CROPS_DIR klasörüne bakın.
-DEBUG_SAVE_CROPS = True
-DEBUG_CROPS_DIR = str(BASE_DIR / "debug_crops")
-DEBUG_MAX_SAVED_CROPS = 300  # disk taşmasın diye üst sınır
+SHOW_BOXES = True
+SHOW_LABELS = True
+SHOW_TRACK_ID = True
+SHOW_FPS = True
+SHOW_CONFIDENCE = True
+SHOW_COLOR = True
+SHOW_STATE = True
+SHOW_PLATE_BOX = False
+SHOW_PLATE_SCORE = False
 
-# DÜZELTME: Arapça'ya dair her şey kaldırıldı — artık sadece Latin alfabesi.
-# Esnek Latin plaka filtresi (Türk formatı + genel Avrupa/Latin formatları).
-PLATE_RE = re.compile(
-    r"^(?:"
-    r"\d{2}[A-Z]{1,3}\d{2,4}|"
-    r"[A-Z]{1,3}[ -]?[A-Z]{1,2}[ -]?\d{1,4}|"
-    r"\d{1,5}[ -]?[A-Z]{1,3}|[A-Z]{1,3}[ -]?\d{1,5}"
-    r")$",
-    re.IGNORECASE
-)
+# ==========================================
+# 12. PERFORMANCE (Donanım ve İplik Yönetimi)
+# ==========================================
+TARGET_FPS = 5              # İşlemci yorgunluğunu önleme ve OCR'a okuma payı bırakma tavan limiti[cite: 17].
+USE_CUDA = True
+USE_FP16 = True
+ENABLE_TORCH_COMPILE = False
+ASYNC_OCR = True
+MULTI_THREAD_OCR = True
+
+# ==========================================
+# 13. REGEX (Düzenli İfadeler)
+# ==========================================
+# Bütün Latin alfabesini ve rakamları (3-14 karakter) ID olarak kabul eder.
+PLATE_RE = re.compile(r"^[A-Z0-9]{3,14}$", re.IGNORECASE)
+CITY_CODE_REGEX = re.compile(r"^(0[1-9]|[1-7][0-9]|8[0-1])")
+LETTER_REGEX = re.compile(r"[A-Z]+")
+
+# ==========================================
+# 14. PLATE VALIDATION (Doğrulama Kuralları)
+# ==========================================
+ALLOW_SINGLE_LETTER = False
+ALLOW_DOUBLE_LETTER = True
+ALLOW_TRIPLE_LETTER = True
+VERIFY_CITY_CODE = True
+
+# ==========================================
+# 15. QDRANT & RE-ID (Çoklu Kamera ve Vektör Kaydı)
+# ==========================================
+QDRANT_STORAGE_PATH = "local_qdrant"
+COLLECTION_NAME = "vehicle_embeddings"
+
+HUE_BINS = 30
+SATURATION_BINS = 32
+VECTOR_SIZE = HUE_BINS * SATURATION_BINS # HSV renk histogramından elde edilen matematiksel parmak izi[cite: 18].
+
+HANDOFF_TIME_WINDOW_SECONDS = 120
+SIMILARITY_THRESHOLD = 0.80
+REFRESH_INTERVAL_SECONDS = 5.0
+
+# ==========================================
+# 16. STATE MACHINE (Durum Makinesi)
+# ==========================================
+class TrackState(Enum):
+    SEARCHING = "SEARCHING"
+    READING = "READING"
+    VERIFYING = "VERIFYING"
+    LOCKED = "LOCKED"
+    LOST = "LOST"
+    EXITED = "EXITED"

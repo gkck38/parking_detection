@@ -1,233 +1,235 @@
 """
-Plaka bölgesi bulma ve OCR okuma mantığı.
-
-DÜZELTME (yanlış bölge okuma): Loglarda görülen '&:183:J', '[:656-XH' gibi
-tamamen anlamsız okumalar, aslında plaka değil aracın kaporta/ızgara/gölge
-dokusunun OCR'a verilmesinden kaynaklanıyordu. Kontur tabanlı sezgisel arama
-+ "tüm aracı dene" fallback'i, plaka olmayan alanları OCR'a sokuyordu.
-
-Artık birincil yöntem: OpenCV'nin hazır plaka Haar cascade'i
-(haarcascade_russian_plate_number.xml, opencv-python ile birlikte gelir,
-ekstra indirme gerekmez). Bu, gerçek plaka-şekilli dikdörtgenleri kontur
-sezgisellerinden çok daha güvenilir bulur. Kontur yöntemi ikincil yedek
-olarak kalıyor, "tüm araç" fallback'i tamamen kaldırıldı (gürültü kaynağıydı).
+Gelişmiş Plaka Bölgesi Bulma ve OCR Okuma Mantığı (Doğruluk Odaklı)
 """
 import os
 import re
+import math
 import cv2
 import numpy as np
 import easyocr
-
 import config
 
-
 def normalize_plate_text(text: str) -> str:
-    # DÜZELTME: Arapça'ya dair her şey kaldırıldı — artık sadece Latin harf/rakam
-    # bırakılıyor, boşluk/tire/noktalama gibi her şey siliniyor.
-    return re.sub(r"[^A-Za-z0-9]", "", text.upper())
-
+    """Türk plakalarına özel pozisyon bazlı O/0 ve I/1 düzeltmesi."""
+    text = re.sub(r"[^A-Za-z0-9]", "", text.upper())
+    if len(text) >= 5:
+        # İlk iki karakter genelde il kodudur (Rakam)
+        il_kodu = text[:2].replace('O', '0').replace('I', '1')
+        kalan = text[2:]
+        text = il_kodu + kalan
+    return text
 
 def _fragments_from_results(results):
-    """easyocr sonuçlarını (metin, güven, konum) sözlüklerine çevirir."""
+    """Bbox'lara eğim (rotation), yükseklik ve genişlik eklenmiş hali."""
     fragments = []
     for bbox, text, confidence in results:
         xs = [p[0] for p in bbox]
         ys = [p[1] for p in bbox]
+        w = max(xs) - min(xs)
+        h = max(ys) - min(ys)
+        
+        # Eğim (Rotation) hesaplama
+        dx = bbox[1][0] - bbox[0][0]
+        dy = bbox[1][1] - bbox[0][1]
+        angle = math.degrees(math.atan2(dy, dx))
+        
         fragments.append({
             "text": text,
             "conf": float(confidence),
             "cy": sum(ys) / 4.0,
             "x_min": min(xs),
-            "height": max(ys) - min(ys) if ys else 1.0,
+            "width": max(w, 1.0),
+            "height": max(h, 1.0),
+            "rotation": angle
         })
     return fragments
 
-
 def _group_fragments_into_lines(fragments):
-    """
-    Aynı satırdaki (dikey konumu birbirine yakın) parçaları bir araya toplar.
-    EasyOCR paragraph=False modunda '34 ABC 123' gibi bir plakayı '34', 'ABC',
-    '123' şeklinde AYRI parçalar olarak döndürebiliyor; bu fonksiyon olmadan
-    her parça tek başına değerlendirilip (çok kısa diye) eleniyordu.
-    """
+    """Eğik plakalarda daha başarılı olan adaptif satır gruplayıcı."""
     ordered = sorted(fragments, key=lambda f: f["cy"])
     used = [False] * len(ordered)
     lines = []
     for i, frag in enumerate(ordered):
-        if used[i]:
-            continue
+        if used[i]: continue
         group = [frag]
         used[i] = True
         for j in range(i + 1, len(ordered)):
-            if used[j]:
-                continue
+            if used[j]: continue
             other = ordered[j]
-            tolerance = max(frag["height"], other["height"], 1.0) * 0.75
-            if abs(other["cy"] - frag["cy"]) <= tolerance:
+            # Adaptif tolerans: Karakterin kendi yüksekliği ve eğimine göre esnek limit
+            base_tolerance = max(frag["height"], other["height"]) * 0.65
+            angle_diff_penalty = abs(frag["rotation"] - other["rotation"]) * 0.1
+            adaptive_tolerance = base_tolerance + angle_diff_penalty
+            
+            if abs(other["cy"] - frag["cy"]) <= adaptive_tolerance:
                 group.append(other)
                 used[j] = True
         group.sort(key=lambda f: f["x_min"])
         lines.append(group)
     return lines
 
-
 def extract_plate_text_from_results(results):
-    """
-    DÜZELTME (blok blok değerlendirme): Eskiden hem birleştirilmiş satırlar
-    hem de her bir parça AYRI AYRI adaylar olarak kurallardan geçiriliyordu.
-    Bu, iki soruna yol açıyordu:
-      1) Her parça tek başına çok kısa kalıp "uzunluk uygun değil" diye eleniyordu.
-      2) Türk formatına (\\d{2}[A-Z]{1,3}\\d{2,4}) uymayan (Arap/Alman/başka
-         ülke) plakalar, format eşleşmediği için 0.75 gibi çok yüksek bir
-         güven barajına takılıp reddediliyordu.
-    Artık bölgedeki TÜM okumalar (satır satır, yukarıdan aşağıya, her satır
-    içinde soldan sağa) TEK BİR BÜTÜN metin hâlinde birleştiriliyor ve sadece
-    bu bütün, TEK bir aday olarak değerlendiriliyor. Format regex'i artık
-    zorunlu bir kapı değil — eşleşirse gereken güven eşiği biraz düşürülüyor,
-    eşleşmezse (Türk olmayan format) normal eşik yeterli oluyor.
-    """
-    if not results:
-        return None, -1.0
-
+    """Regex reddi yerine skor tabanlı aday sistemi."""
+    if not results: return None, -1.0
     fragments = _fragments_from_results(results)
-    if not fragments:
-        return None, -1.0
-
-    lines = _group_fragments_into_lines(fragments)  # yukarıdan aşağıya, her satır soldan sağa
+    if not fragments: return None, -1.0
+    lines = _group_fragments_into_lines(fragments)
 
     whole_text = "".join("".join(f["text"] for f in line) for line in lines)
-    total_chars = sum(max(len(f["text"]), 1) for line in lines for f in line)
-    whole_conf = sum(f["conf"] * max(len(f["text"]), 1) for line in lines for f in line) / max(total_chars, 1)
-
     normalized = normalize_plate_text(whole_text)
+    
+    # Karakter bazlı güven hesabı
+    total_chars = sum(max(len(f["text"]), 1) for line in lines for f in line)
+    base_conf = sum(f["conf"] * max(len(f["text"]), 1) for line in lines for f in line) / max(total_chars, 1)
 
-    reason = None
-    if not (4 <= len(normalized) <= 12):
-        reason = f"uzunluk uygun değil ({len(normalized)})"
-    else:
-        has_letter = any(ch.isalpha() for ch in normalized)
-        has_digit = any(ch.isdigit() for ch in normalized)
-        if not has_letter or not has_digit:
-            reason = "harf+rakam kombinasyonu yok"
-        else:
-            # Format eşleşiyorsa (TR/genel Latin/Arap desenleri) biraz daha
-            # düşük güvenle de kabul ediyoruz; eşleşmiyorsa (farklı/tanınmayan
-            # bir ülke formatı) normal eşik zaten yeterli — artık ekstra
-            # ceza yok.
-            required_conf = config.MIN_ACCEPT_CONFIDENCE
-            if config.PLATE_RE.match(normalized):
-                required_conf = config.MIN_ACCEPT_CONFIDENCE * 0.7
-            if whole_conf < required_conf:
-                reason = f"güven çok düşük ({whole_conf:.2f} < {required_conf:.2f})"
+    # Skor tabanlı ceza/ödül sistemi
+    score = base_conf
+    if len(normalized) < 3 or len(normalized) > 14:
+        score *= 0.3 # Uzunluk cezası
+    
+    has_letter = any(ch.isalpha() for ch in normalized)
+    has_digit = any(ch.isdigit() for ch in normalized)
+    if not has_letter or not has_digit:
+        score *= 0.5 # Sadece harf veya sadece rakam cezası
+        
+    if config.PLATE_RE.match(normalized):
+        score = min(1.0, score * 1.2) # Mantıklı formata ödül
 
-    if reason:
+    if score < config.MIN_ACCEPT_CONFIDENCE:
         if config.DEBUG_OCR:
-            print(f"    [OCR-ELE] '{whole_text}' -> '{normalized}' (conf={whole_conf:.2f}) : {reason}")
+            print(f"    [OCR-ELE] '{normalized}' (skor={score:.2f})")
         return None, -1.0
 
     if config.DEBUG_OCR:
-        print(f"    [OCR-ADAY] '{whole_text}' -> '{normalized}' (conf={whole_conf:.2f})")
+        print(f"    [OCR-ADAY] '{normalized}' (skor={score:.2f})")
+    
+    return normalized, score
 
-    return normalized, whole_conf
-
+def compute_iou(box1, box2):
+    x1, y1, w1, h1 = box1
+    x2, y2, w2, h2 = box2
+    xi1, yi1 = max(x1, x2), max(y1, y2)
+    xi2, yi2 = min(x1+w1, x2+w2), min(y1+h1, y2+h2)
+    inter_area = max(0, xi2 - xi1) * max(0, yi2 - yi1)
+    box1_area = w1 * h1
+    box2_area = w2 * h2
+    union_area = box1_area + box2_area - inter_area
+    return inter_area / float(union_area) if union_area > 0 else 0
 
 class PlateReader:
     def __init__(self, device: str):
-        # DÜZELTME: Arapça kaldırıldı — "en"+"ar" karışık model, Latin harfleri
-        # (özellikle 'A') Arapça rakamlarıyla (٨=8 gibi) karıştırıyordu.
-        # Artık sadece Latin/İngilizce modeli kullanılıyor, çok daha temiz.
+        # OCR Parametreleri ve Önbellek (Cache) İyileştirmesi
         self.reader = easyocr.Reader(["en"], gpu=(device == "cuda"), verbose=False)
-
+        self._ocr_cache = {} # Aynı kareler için basit bir önbellek
+        
         cascade_path = cv2.data.haarcascades + "haarcascade_russian_plate_number.xml"
-        self.plate_cascade = cv2.CascadeClassifier(cascade_path)
-        if self.plate_cascade.empty():
-            print(f"[UYARI] Plaka cascade dosyası yüklenemedi: {cascade_path}. "
-                  f"Sadece kontur tabanlı yedek yöntem kullanılacak.")
+        self.plate_cascade = cv2.CascadeClassifier()
+        if not self.plate_cascade.load(cascade_path):
+            print(f"[UYARI] Cascade yüklenemedi: {cascade_path}")
             self.plate_cascade = None
 
         if config.DEBUG_SAVE_CROPS:
             os.makedirs(config.DEBUG_CROPS_DIR, exist_ok=True)
         self._saved_crop_count = 0
 
-    # ---- 1) Haar cascade ile plaka lokalizasyonu (birincil, en güvenilir) ----
     def _candidate_regions_haar(self, vehicle_img):
-        if self.plate_cascade is None or vehicle_img is None or vehicle_img.size == 0:
-            return []
-
+        """Çok ölçekli (multi-scale) arama ve NMS benzeri temizleme."""
+        if self.plate_cascade is None or vehicle_img is None or vehicle_img.size == 0: return []
         h, w = vehicle_img.shape[:2]
         gray = cv2.cvtColor(vehicle_img, cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
+        
+        raw_detections = self.plate_cascade.detectMultiScale(gray, scaleFactor=1.05, minNeighbors=3, minSize=(30, 10))
+        
+        scored_boxes = []
+        for (x, y, cw, ch) in raw_detections:
+            aspect_ratio = cw / float(ch)
+            if 1.5 <= aspect_ratio <= 6.0: # Aspect ratio filtresi
+                score = cw * ch
+                scored_boxes.append({"box": (x, y, cw, ch), "score": score, "source": "haar"})
+        return scored_boxes
 
-        detections = self.plate_cascade.detectMultiScale(
-            gray, scaleFactor=1.05, minNeighbors=3, minSize=(40, 12)
-        )
+    def _candidate_regions_contour(self, vehicle_img):
+        """Morphology, Scharr/Sobel ve dikdörtgensellik skorlamasıyla baştan yazıldı."""
+        if vehicle_img is None or vehicle_img.size == 0: return []
+        h, w = vehicle_img.shape[:2]
+        gray = cv2.cvtColor(vehicle_img, cv2.COLOR_BGR2GRAY)
+        
+        # Gürültü giderme ve kontrast (CLAHE)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
+        gray = clahe.apply(gray)
+        blur = cv2.bilateralFilter(gray, 11, 17, 17)
+        
+        # Scharr / Sobel Edge
+        grad_x = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+        abs_grad_x = cv2.convertScaleAbs(grad_x)
+        _, thresh = cv2.threshold(abs_grad_x, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        
+        # Morphology (Plaka şeklini bütünleştirme)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 5))
+        morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+        
+        contours, _ = cv2.findContours(morph, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        
+        scored_boxes = []
+        for contour in contours:
+            x, y, cw, ch = cv2.boundingRect(contour)
+            if cw < 30 or ch < 10: continue
+            
+            aspect_ratio = cw / float(ch)
+            if not (1.5 <= aspect_ratio <= 7.0): continue
+            
+            rect_area = cw * ch
+            contour_area = cv2.contourArea(contour)
+            rectangularity = contour_area / float(rect_area) if rect_area > 0 else 0
+            
+            density = cv2.countNonZero(thresh[y:y+ch, x:x+cw]) / float(rect_area)
+            
+            if rectangularity > 0.4 and density > 0.3:
+                score = rect_area * rectangularity * density
+                scored_boxes.append({"box": (x, y, cw, ch), "score": score, "source": "contour"})
+                
+        return scored_boxes
 
-        detections = sorted(detections, key=lambda box: box[2] * box[3], reverse=True)
-
-        candidates = []
-        for (x, y, cw, ch) in detections[:config.MAX_CANDIDATE_REGIONS]:
+    def _candidate_regions(self, vehicle_img):
+        """Haar + Contour birleştirme ve Duplicate NMS temizliği."""
+        if vehicle_img is None or vehicle_img.size == 0: return []
+        
+        haar_boxes = self._candidate_regions_haar(vehicle_img)
+        contour_boxes = self._candidate_regions_contour(vehicle_img)
+        
+        all_boxes = haar_boxes + contour_boxes
+        all_boxes.sort(key=lambda item: item["score"], reverse=True)
+        
+        final_candidates = []
+        h, w = vehicle_img.shape[:2]
+        
+        for item in all_boxes:
+            box = item["box"]
+            overlap = False
+            for f_item in final_candidates:
+                if compute_iou(box, f_item["box"]) > 0.3:
+                    overlap = True
+                    break
+            if not overlap:
+                final_candidates.append(item)
+                if len(final_candidates) >= config.MAX_CANDIDATE_REGIONS:
+                    break
+                    
+        crops = []
+        for item in final_candidates:
+            x, y, cw, ch = item["box"]
             pad_x, pad_y = int(cw * 0.10), int(ch * 0.30)
             x1, y1 = max(0, x - pad_x), max(0, y - pad_y)
             x2, y2 = min(w, x + cw + pad_x), min(h, y + ch + pad_y)
             crop = vehicle_img[y1:y2, x1:x2]
-            if crop.size > 0:
-                candidates.append(crop)
-        return candidates
-
-    # ---- 2) Kontur tabanlı arama (yedek, Haar hiçbir şey bulamazsa devreye girer) ----
-    def _candidate_regions_contour(self, vehicle_img):
-        h, w = vehicle_img.shape[:2]
-        gray = cv2.cvtColor(vehicle_img, cv2.COLOR_BGR2GRAY)
-        blur = cv2.bilateralFilter(gray, 9, 17, 17)
-        edges = cv2.Canny(blur, 30, 200)
-        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 15), np.uint8))
-        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-
-        scored = []
-        for contour in contours:
-            x, y, cw, ch = cv2.boundingRect(contour)
-            if cw < 35 or ch < 10:
-                continue
-            aspect_ratio = cw / float(ch)
-            if not (1.8 <= aspect_ratio <= 6.0):
-                continue
-            area_ratio = (cw * ch) / float(w * h)
-            if not (0.005 <= area_ratio <= 0.35):
-                continue
-            score = area_ratio * (1.0 / (1.0 + abs(aspect_ratio - 3.2)))
-            scored.append((score, (x, y, cw, ch)))
-
-        scored.sort(key=lambda item: item[0], reverse=True)
-        candidates = []
-        for _, (x, y, cw, ch) in scored[:config.MAX_CANDIDATE_REGIONS]:
-            pad_x, pad_y = int(cw * 0.08), int(ch * 0.25)
-            x1, y1 = max(0, x - pad_x), max(0, y - pad_y)
-            x2, y2 = min(w, x + cw + pad_x), min(h, y + ch + pad_y)
-            crop = vehicle_img[y1:y2, x1:x2]
-            if crop.size > 0:
-                candidates.append(crop)
-        return candidates
-
-    def _candidate_regions(self, vehicle_img):
-        if vehicle_img is None or vehicle_img.size == 0:
-            return []
-
-        candidates = self._candidate_regions_haar(vehicle_img)
-        if not candidates:
-            candidates = self._candidate_regions_contour(vehicle_img)
-
-        # DÜZELTME: "tüm aracı dene" fallback'i kaldırıldı — kaporta/ızgara
-        # dokusunun plaka gibi okunmasının ana sebebiydi. Tek kalan fallback,
-        # plakanın en olası olduğu alt şerit (daha dar, daha az gürültülü).
-        h = vehicle_img.shape[0]
-        candidates.append(vehicle_img[int(h * 0.55):h, :])
-
-        return candidates
+            if crop.size > 0: crops.append(crop)
+            
+        return crops
 
     def _preprocess_variants(self, image):
-        if image is None or image.size == 0:
-            return []
-
+        """Büyük ölçüde geliştirilmiş Görüntü Ön İşleme (Preprocessing)."""
+        if image is None or image.size == 0: return []
         rgb = image if len(image.shape) == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
         if w < 320:
@@ -235,30 +237,41 @@ class PlateReader:
             rgb = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if len(rgb.shape) == 3 else rgb
-        gray = cv2.bilateralFilter(gray, 7, 50, 50)
-        gray = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
-
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        enhanced = clahe.apply(gray)
-        enhanced = cv2.bilateralFilter(enhanced, 7, 50, 50)
-
-        variants = [cv2.cvtColor(enhanced, cv2.COLOR_GRAY2RGB)]
-
+        
+        variants = []
+        
+        # 1. CLAHE + Bilateral Filter (Güvenilir Temel)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
+        cl1 = clahe.apply(gray)
+        bi1 = cv2.bilateralFilter(cl1, 9, 75, 75)
+        variants.append(cv2.cvtColor(bi1, cv2.COLOR_GRAY2RGB))
+        
         if config.MAX_VARIANTS_PER_CANDIDATE >= 2:
-            variants.append(cv2.cvtColor(cv2.bitwise_not(enhanced), cv2.COLOR_GRAY2RGB))
-
+            # 2. Gamma Correction (Karanlık/Gölgeli Plakalar İçin)
+            gamma = 1.5
+            invGamma = 1.0 / gamma
+            table = np.array([((i / 255.0) ** invGamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
+            gamma_img = cv2.LUT(cl1, table)
+            variants.append(cv2.cvtColor(gamma_img, cv2.COLOR_GRAY2RGB))
+            
         if config.MAX_VARIANTS_PER_CANDIDATE >= 3:
-            _, otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            variants.append(cv2.cvtColor(otsu, cv2.COLOR_GRAY2RGB))
+            # 3. Unsharp Masking (Bulanık Plakaları Keskinleştirme)
+            gaussian = cv2.GaussianBlur(cl1, (9,9), 10.0)
+            unsharp = cv2.addWeighted(cl1, 1.5, gaussian, -0.5, 0, cl1)
+            variants.append(cv2.cvtColor(unsharp, cv2.COLOR_GRAY2RGB))
+            
+        if config.MAX_VARIANTS_PER_CANDIDATE >= 4:
+            # 4. Adaptive Thresholding (Zorlu Işık Koşulları İçin)
+            thresh = cv2.adaptiveThreshold(cl1, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2)
+            variants.append(cv2.cvtColor(thresh, cv2.COLOR_GRAY2RGB))
 
         return variants[:config.MAX_VARIANTS_PER_CANDIDATE]
 
     def _maybe_save_debug_crop(self, image, region_idx, variant_idx):
-        """DEBUG_SAVE_CROPS açıkken adayları diske yazar. Plakanın gerçekten
-        hangi bölgede olduğunu GÖZLE görüp doğrulamak için kullanın."""
-        if not config.DEBUG_SAVE_CROPS or image is None or image.size == 0:
+        """Sadece DEBUG_SAVE_CROPS aktifse çalışır, release'de işlemciyi yormaz."""
+        if not getattr(config, 'DEBUG_SAVE_CROPS', False) or image is None or image.size == 0:
             return
-        if self._saved_crop_count >= config.DEBUG_MAX_SAVED_CROPS:
+        if self._saved_crop_count >= getattr(config, 'DEBUG_MAX_SAVED_CROPS', 100):
             return
         filename = os.path.join(
             config.DEBUG_CROPS_DIR, f"{self._saved_crop_count:04d}_r{region_idx}_v{variant_idx}.png"
@@ -267,35 +280,44 @@ class PlateReader:
         self._saved_crop_count += 1
 
     def read_best(self, vehicle_img):
-        best_text, best_conf = None, -1.0
-
+        """Smarter Early Exit, çoklu varyant taraması ve aday skorlama."""
+        best_text, best_score = None, -1.0
         regions = self._candidate_regions(vehicle_img)
+        
         for region_idx, candidate in enumerate(regions):
-            candidate_best_conf = -1.0
+            region_best_score = -1.0
+            
             for variant_idx, variant in enumerate(self._preprocess_variants(candidate)):
                 self._maybe_save_debug_crop(variant, region_idx, variant_idx)
-                try:
-                    results = self.reader.readtext(
-                        variant, detail=1, paragraph=False, decoder="greedy"
-                    )
-                except Exception as exc:
-                    if config.DEBUG_OCR:
-                        print(f"    [OCR-HATA] bölge {region_idx} varyant {variant_idx}: {exc}")
-                    continue
+                
+                # Önbellek (Cache) Kontrolü
+                variant_hash = hash(variant.tobytes())
+                if variant_hash in self._ocr_cache:
+                    results = self._ocr_cache[variant_hash]
+                else:
+                    try:
+                        results = self.reader.readtext(variant, detail=1, paragraph=False, decoder="greedy")
+                        self._ocr_cache[variant_hash] = results
+                    except Exception as exc:
+                        if getattr(config, 'DEBUG_OCR', False): 
+                            print(f"    [OCR-HATA] bölge {region_idx} varyant {variant_idx}: {exc}")
+                        continue
 
-                if config.DEBUG_OCR and not results:
-                    print(f"    [OCR-BOŞ] bölge {region_idx} varyant {variant_idx}: metin bulunamadı")
-
-                text, conf = extract_plate_text_from_results(results)
-                if text and conf > best_conf:
-                    best_text, best_conf = text, conf
-                if conf > candidate_best_conf:
-                    candidate_best_conf = conf
-
-                if candidate_best_conf >= 0.70:
+                text, score = extract_plate_text_from_results(results)
+                
+                if text and score > best_score:
+                    best_text, best_score = text, score
+                if score > region_best_score:
+                    region_best_score = score
+                    
+                # Akıllı Erken Çıkış (Early Exit): Yeterince iyi bir skor bulduysan diğer varyantları atla
+                if region_best_score >= getattr(config, 'INSTANT_CONFIRM_CONFIDENCE', 0.85):
                     break
-
-            if best_conf >= config.EARLY_EXIT_CONFIDENCE:
+            
+            # Eğer bu bölgede mükemmel bir okuma yakalandıysa diğer bölgelere bakma
+            if best_score >= getattr(config, 'EARLY_EXIT_CONFIDENCE', 0.70):
                 break
-
-        return best_text, best_conf
+                
+        # Bellek sızıntısını önlemek için cache'i temizle
+        self._ocr_cache.clear()
+        return best_text, best_score
