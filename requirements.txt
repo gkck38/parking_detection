@@ -1,16 +1,16 @@
 # Görüntü Ön İşleme ve Geometrik Analiz
 opencv-python>=4.8.0
 
-# Nesne ve Araç Tespiti
+# Nesne ve Araç Tespiti[cite: 18]
 ultralytics>=8.1.0
 
-# Araç Takibi (ByteTrack) ve Görselleştirme
+# Araç Takibi (ByteTrack) ve Bounding Box Görselleştirme[cite: 18]
 supervision>=0.19.0
 
-# Plaka Okuma (OCR) Motoru
+# Plaka Okuma (OCR) Motoru[cite: 17, 18]
 easyocr>=1.7.0
 
-# Kör Nokta Çözümü (Re-ID) ve Vektör Veritabanı
+# Kör Nokta Çözümü (Re-ID) ve Vektör Veritabanı[cite: 18]
 qdrant-client>=1.8.0
 
 # OpenCV ve EasyOCR Çakışmalarını Önlemek İçin Stabil Numpy Sürümü

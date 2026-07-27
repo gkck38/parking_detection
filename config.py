@@ -22,7 +22,7 @@ LOG_DIR = BASE_DIR / "logs"
 for d in [INPUT_DIR, OUTPUT_DIR, MODEL_DIR, DEBUG_DIR, LOG_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
-VIDEO_PATH = str(INPUT_DIR / "araba.mp4")
+VIDEO_PATH = str(INPUT_DIR / "demo.mp4")
 OUTPUT_VIDEO_PATH = str(OUTPUT_DIR / "output.mp4")
 MODEL_PATH = str(MODEL_DIR / "yolov8n.pt")
 CASCADE_PATH = "haarcascade_russian_plate_number.xml"
@@ -165,7 +165,8 @@ SHOW_PLATE_SCORE = False
 # ==========================================
 # 12. PERFORMANCE (Donanım ve İplik Yönetimi)
 # ==========================================
-TARGET_FPS = 5              # İşlemci yorgunluğunu önleme ve OCR'a okuma payı bırakma tavan limiti[cite: 17].
+# Kameranın yüksek FPS vermesinin bir önemi yok. İşlemciyi %80 rahatlatıp OCR'a okuma payı bırakmak için saniyede sadece 3 kare işlenecek[cite: 1].
+TARGET_FPS = 3              
 USE_CUDA = True
 USE_FP16 = True
 ENABLE_TORCH_COMPILE = False
@@ -194,9 +195,10 @@ VERIFY_CITY_CODE = True
 QDRANT_STORAGE_PATH = "local_qdrant"
 COLLECTION_NAME = "vehicle_embeddings"
 
+# İleride Multi-Camera yapısında kör noktalardan çıkan aracı Cosine Similarity (Kosinüs Benzerliği) ile eşleştirmek için matematiksel parmak izi (embedding) vektör boyutu[cite: 2].
 HUE_BINS = 30
 SATURATION_BINS = 32
-VECTOR_SIZE = HUE_BINS * SATURATION_BINS # HSV renk histogramından elde edilen matematiksel parmak izi[cite: 18].
+VECTOR_SIZE = HUE_BINS * SATURATION_BINS 
 
 HANDOFF_TIME_WINDOW_SECONDS = 120
 SIMILARITY_THRESHOLD = 0.80

@@ -1,6 +1,7 @@
 """
 DOĞRULUK ODAKLI QDRANT VERİTABANI YÖNETİMİ
 Aracın matematiksel vektörü, rengi ve giriş saati plaka ID'siyle Qdrant'ta tutulur.
+İleride Cosine Similarity ile çoklu kamera takibinde kullanılacaktır.
 """
 import uuid
 import cv2
@@ -14,10 +15,10 @@ class AracAnalizMotoru:
         if arac_goruntusu is None or arac_goruntusu.size == 0:
             return np.zeros(config.VECTOR_SIZE, dtype=np.float32), "Unknown"
 
-        # Işık değişimlerinden etkilenmemek için HSV uzayına geçiş yapılır[cite: 18]
+        # Işık değişimlerinden etkilenmemek için HSV uzayına geçiş 
         hsv_goruntu = cv2.cvtColor(arac_goruntusu, cv2.COLOR_BGR2HSV)
         
-        # 1. Matematiksel Vektör (Qdrant Cosine Similarity için)[cite: 18]
+        # 1. Matematiksel Vektör (Qdrant Cosine Similarity için)[cite: 2]
         histogram = cv2.calcHist(
             [hsv_goruntu], channels=[0, 1], mask=None,
             histSize=[config.HUE_BINS, config.SATURATION_BINS],
@@ -26,7 +27,7 @@ class AracAnalizMotoru:
         cv2.normalize(histogram, histogram, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX)
         vektor = histogram.flatten().astype(np.float32)
 
-        # 2. İnsan Okunabilir Renk
+        # 2. İnsan Okunabilir Renk Tahmini
         hue_kanali = hsv_goruntu[:, :, 0]
         ortalama_hue = np.median(hue_kanali)
 
@@ -38,10 +39,8 @@ class AracAnalizMotoru:
             renk_metni = "Green"
         elif 86 <= ortalama_hue <= 130:
             renk_metni = "Blue"
-        elif 131 <= ortalama_hue <= 159:
-            renk_metni = "Purple"
         else:
-            renk_metni = "Gray/Unknown"
+            renk_metni = "White/Black/Gray"
 
         return vektor, renk_metni
 
@@ -84,7 +83,7 @@ class QdrantReIDYoneticisi:
         )
 
     def kapat(self):
-        # Qdrant arka plan iş parçacıklarını güvenli şekilde sonlandırır (msvcrt hatasını çözer).
+        # msvcrt hatasını çözen güvenli kapatma adımı
         try:
             self.client.close()
         except:
