@@ -1,5 +1,6 @@
 """
 Akıllı Otopark Kusur Tespit Sistemi - Merkezi Yapılandırma Dosyası
+Öncelik: Hız değil, %100 Doğruluk (Accuracy), Plaka Okuma Kesinliği ve Qdrant Altyapısı.
 Tüm modüllerin (YOLO, OCR, OpenCV, ByteTrack, Geometri) parametreleri buradan yönetilir.
 """
 import os
@@ -22,7 +23,7 @@ LOG_DIR = BASE_DIR / "logs"
 for d in [INPUT_DIR, OUTPUT_DIR, MODEL_DIR, DEBUG_DIR, LOG_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
-VIDEO_PATH = str(INPUT_DIR / "demo.mp4")
+VIDEO_PATH = str(INPUT_DIR / "araba.mp4")
 OUTPUT_VIDEO_PATH = str(OUTPUT_DIR / "output.mp4")
 MODEL_PATH = str(MODEL_DIR / "yolov8n.pt")
 CASCADE_PATH = "haarcascade_russian_plate_number.xml"
@@ -49,7 +50,7 @@ VEHICLE_CLASSES = set(VEHICLE_CLASS_IDS.values())
 # ==========================================
 TRACK_BUFFER = 60
 MATCH_THRESHOLD = 0.8
-TRACK_TIMEOUT = 8
+TRACK_TIMEOUT = 50
 MIN_TRACK_FRAMES = 5
 
 # ==========================================
@@ -62,11 +63,11 @@ SAMPLE_WINDOW = 10
 MIN_CONSENSUS_RATIO = 0.40
 
 OCR_MIN_CONFIDENCE = 0.20
-OCR_LOCK_CONFIDENCE = 0.94
+OCR_LOCK_CONFIDENCE = 0.70
 OCR_MAX_ATTEMPT = 3
 OCR_RETRY_DELAY = [5, 10, 15]
 OCR_HISTORY_SIZE = 20
-OCR_MIN_PLATE_SCORE = 15.0
+OCR_MIN_PLATE_SCORE = 12.0
 
 EARLY_EXIT_CONFIDENCE = 0.70   
 MIN_ACCEPT_CONFIDENCE = 0.20   
@@ -99,7 +100,7 @@ GAMMA = 1.5
 # ==========================================
 # 7. VEHICLE COLOR (Araç Rengi Tespit)
 # ==========================================
-COLOR_SAMPLE_FRAMES = 20
+COLOR_SAMPLE_FRAMES = 15
 COLOR_LOCK_THRESHOLD = 15
 MIN_COLOR_PIXELS = 300
 HSV_SATURATION_LIMIT = 50
@@ -139,7 +140,7 @@ MAX_TRACK_MEMORY = 500
 # ==========================================
 SAVE_CSV = True
 SAVE_VIDEO = True
-SAVE_DEBUG = False
+SAVE_DEBUG = False # Ağırlık yapmaması için debug kayıtları tamamen kapatıldı
 SAVE_FAILED_PLATES = False
 SAVE_SUCCESSFUL_PLATES = True
 
@@ -149,7 +150,7 @@ CSV_HEADERS = ["TRACK_ID", "PLATE", "COLOR", "ENTRY_TIME", "EXIT_TIME", "DURATIO
 # 11. DEBUG (Görselleştirme Katmanları)
 # ==========================================
 DEBUG_OCR = True
-DEBUG_SAVE_CROPS = False
+DEBUG_SAVE_CROPS = False # Ağırlık yapmaması için eklendi
 DEBUG_CROPS_DIR = str(DEBUG_DIR)
 
 SHOW_BOXES = True
@@ -165,8 +166,8 @@ SHOW_PLATE_SCORE = False
 # ==========================================
 # 12. PERFORMANCE (Donanım ve İplik Yönetimi)
 # ==========================================
-# Kameranın yüksek FPS vermesinin bir önemi yok. İşlemciyi %80 rahatlatıp OCR'a okuma payı bırakmak için saniyede sadece 3 kare işlenecek[cite: 1].
-TARGET_FPS = 3              
+# Hızdan önce doğruluk: İşlemci yorgunluğunu %80 azaltmak ve OCR'a %100 okuma payı bırakmak için 3 FPS'e sabitlendi[cite: 1].
+TARGET_FPS = 3             
 USE_CUDA = True
 USE_FP16 = True
 ENABLE_TORCH_COMPILE = False
@@ -192,10 +193,11 @@ VERIFY_CITY_CODE = True
 # ==========================================
 # 15. QDRANT & RE-ID (Çoklu Kamera ve Vektör Kaydı)
 # ==========================================
+# Kör nokta (kolon/rampa) çözümü ve çoklu kamera Cosine Similarity altyapısı[cite: 2].
 QDRANT_STORAGE_PATH = "local_qdrant"
 COLLECTION_NAME = "vehicle_embeddings"
 
-# İleride Multi-Camera yapısında kör noktalardan çıkan aracı Cosine Similarity (Kosinüs Benzerliği) ile eşleştirmek için matematiksel parmak izi (embedding) vektör boyutu[cite: 2].
+# HSV renk histogramından elde edilen matematiksel parmak izi
 HUE_BINS = 30
 SATURATION_BINS = 32
 VECTOR_SIZE = HUE_BINS * SATURATION_BINS 
