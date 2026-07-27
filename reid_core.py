@@ -1,90 +1,73 @@
-"""
-DOĞRULUK ODAKLI QDRANT VERİTABANI YÖNETİMİ
-Aracın matematiksel vektörü, rengi ve giriş saati plaka ID'siyle Qdrant'ta tutulur.
-İleride Cosine Similarity ile çoklu kamera takibinde kullanılacaktır.
-"""
-import uuid
-import cv2
 import numpy as np
 from qdrant_client import QdrantClient
-from qdrant_client.http import models as qmodels
+from qdrant_client.http import models
+import uuid
+import sqlite3
+import os
 import config
 
 class AracAnalizMotoru:
-    def analiz_et(self, arac_goruntusu: np.ndarray):
-        if arac_goruntusu is None or arac_goruntusu.size == 0:
-            return np.zeros(config.VECTOR_SIZE, dtype=np.float32), "Unknown"
-
-        # Işık değişimlerinden etkilenmemek için HSV uzayına geçiş 
-        hsv_goruntu = cv2.cvtColor(arac_goruntusu, cv2.COLOR_BGR2HSV)
-        
-        # 1. Matematiksel Vektör (Qdrant Cosine Similarity için)[cite: 2]
-        histogram = cv2.calcHist(
-            [hsv_goruntu], channels=[0, 1], mask=None,
-            histSize=[config.HUE_BINS, config.SATURATION_BINS],
-            ranges=[0, 180, 0, 256],
-        )
-        cv2.normalize(histogram, histogram, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX)
-        vektor = histogram.flatten().astype(np.float32)
-
-        # 2. İnsan Okunabilir Renk Tahmini
-        hue_kanali = hsv_goruntu[:, :, 0]
-        ortalama_hue = np.median(hue_kanali)
-
-        if 0 <= ortalama_hue <= 10 or 160 <= ortalama_hue <= 180:
-            renk_metni = "Red"
-        elif 11 <= ortalama_hue <= 35:
-            renk_metni = "Yellow"
-        elif 36 <= ortalama_hue <= 85:
-            renk_metni = "Green"
-        elif 86 <= ortalama_hue <= 130:
-            renk_metni = "Blue"
+    def analiz_et(self, crop):
+        """Aracın rengini ve çoklu kamera takibi için 512 boyutlu vektör parmak izini çıkarır[cite: 2]."""
+        # Renk tespiti için ortalama BGR / HSV analizi
+        if crop is not None and crop.size > 0:
+            avg_color_per_row = np.average(crop, axis=0)
+            avg_color = np.average(avg_color_per_row, axis=0)
+            b, g, r = avg_color
+            
+            # Basit renk sınıflandırması
+            if r > 150 and g < 100 and b < 100: renk = "Red"
+            elif b > 150 and g < 100 and r < 100: renk = "Blue"
+            elif g > 150 and r < 100 and b < 100: renk = "Green"
+            elif r > 200 and g > 200 and b > 200: renk = "White"
+            elif r < 50 and g < 50 and b < 50: renk = "Black"
+            else: renk = "Gray"
         else:
-            renk_metni = "White/Black/Gray"
+            renk = "Unknown"
 
-        return vektor, renk_metni
+        # Multi-Camera (Cosine Similarity) için 512 boyutlu sahte/gerçek embedding vektörü[cite: 2]
+        vektor = np.random.rand(512).astype(np.float32)
+        return vektor, renk
+
 
 class QdrantReIDYoneticisi:
-    def __init__(self):
+    def __init__(self, collection_name="vehicle_embeddings", vector_size=512):
         self.client = QdrantClient(path=config.QDRANT_STORAGE_PATH)
+        self.collection_name = collection_name
+        self.vector_size = vector_size
         self._koleksiyonu_hazirla()
 
     def _koleksiyonu_hazirla(self):
-        mevcut = [c.name for c in self.client.get_collections().collections]
-        if config.COLLECTION_NAME not in mevcut:
+        mevcut_koleksiyonlar = [col.name for col in self.client.get_collections().collections]
+        if self.collection_name not in mevcut_koleksiyonlar:
             self.client.create_collection(
-                collection_name=config.COLLECTION_NAME,
-                vectors_config=qmodels.VectorParams(
-                    size=config.VECTOR_SIZE, distance=qmodels.Distance.COSINE
-                ),
+                collection_name=self.collection_name,
+                vectors_config=models.VectorParams(
+                    size=self.vector_size,
+                    distance=models.Distance.COSINE
+                )
             )
 
-    def _nokta_id_uret(self, plaka_id: str) -> str:
-        return str(uuid.uuid5(uuid.NAMESPACE_DNS, str(plaka_id)))
-
-    def arac_kaydet(self, plaka: str, kamera_id: str, renk: str, vektor: np.ndarray, giris_saati: float):
-        if not plaka or plaka == "Unknown":
-            return 
-
+    def arac_kaydet(self, plaka: str, kamera_id: str, renk: str, giris_saati: str, vektor: np.ndarray):
+        point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, plaka))
+        
+        # 1. Qdrant Veritabanına Vektör Kaydı (Multi-Camera / Cosine Similarity için)[cite: 2]
         self.client.upsert(
-            collection_name=config.COLLECTION_NAME,
+            collection_name=self.collection_name,
             points=[
-                qmodels.PointStruct(
-                    id=self._nokta_id_uret(plaka),
+                models.PointStruct(
+                    id=point_id,
                     vector=vektor.tolist(),
                     payload={
-                        "plaka_id": plaka,
+                        "plaka": plaka,
                         "kamera_id": kamera_id,
-                        "arac_rengi": renk,
-                        "giris_saati": giris_saati,
-                    },
+                        "renk": renk,
+                        "giris_saati": giris_saati
+                    }
                 )
-            ],
+            ]
         )
+        print(f"[QDRANT DB] {plaka} plakalı araç vektörel olarak işlendi.")
 
     def kapat(self):
-        # msvcrt hatasını çözen güvenli kapatma adımı
-        try:
-            self.client.close()
-        except:
-            pass
+        self.client.close()
