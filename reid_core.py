@@ -14,7 +14,7 @@ class AracAnalizMotoru:
             avg_color_per_row = np.average(crop, axis=0)
             avg_color = np.average(avg_color_per_row, axis=0)
             b, g, r = avg_color
-            
+
             # Basit renk sınıflandırması
             if r > 150 and g < 100 and b < 100: renk = "Red"
             elif b > 150 and g < 100 and r < 100: renk = "Blue"
@@ -68,6 +68,19 @@ class QdrantReIDYoneticisi:
             ]
         )
         print(f"[QDRANT DB] {plaka} plakalı araç vektörel olarak işlendi.")
+
+    def en_yakin_araci_bul(self, vektor, threshold=0.92):
+        """Vektör benzerliğine göre yüksek güvenle eşleşen aracı bulur."""
+        results = self.client.search(
+            collection_name=self.collection_name,
+            query_vector=vektor.tolist(),
+            limit=1
+        )
+        # Cosine Similarity skoru %92 (0.92) ve üzeriyse yüksek güvenli eşleşme sayıyoruz
+        if results and results[0].score >= threshold:
+            print(f"[QDRANT RE-ID] Yüksek Eşleşme! Skor: {results[0].score:.3f} -> {results[0].payload['plaka']}")
+            return results[0].payload # Plaka ve renk bilgilerini içeren sözlüğü döndür
+        return None
 
     def kapat(self):
         self.client.close()

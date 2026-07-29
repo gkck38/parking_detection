@@ -8,65 +8,41 @@ class VehicleColorEstimator:
     def estimate(self, crop):
         if crop is None or crop.size == 0:
             return "Unknown"
-        
-        # 1. ROI (Region of Interest) Çıkarımı
-        # Görüntünün kenarlarındaki asfaltı, gölgeleri ve camları dışlamak için 
-        # sadece merkezdeki %60'lık alana (kaportaya) odaklanıyoruz.
+
+        # AGRESİF KIRPMA (Sadece kaporta ve tampona odaklan)
+        # Camları (Üst %55) ve Asfaltı (Alt %10) tamamen çöpe at!
         h, w = crop.shape[:2]
-        center_crop = crop[int(h*0.2):int(h*0.8), int(w*0.2):int(w*0.8)]
+        center = crop[int(h*0.55):int(h*0.90), int(w*0.3):int(w*0.7)]
         
-        if center_crop.size == 0:
-            center_crop = crop # Fallback (Çok küçük kırpıntılar için)
-
-        pixels = center_crop.reshape((-1, 3))
-        pixels = np.float32(pixels)
-
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0)
-        K = 3
-        _, labels, centers = cv2.kmeans(pixels, K, None, criteria, 10, cv2.KMEANS_RANDOM_CENTERS)
+        if center.size == 0: 
+            center = crop
         
-        centers = np.uint8(centers)
-        counts = np.bincount(labels.flatten())
+        hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV)
+        h_channel = hsv[:,:,0]
+        s_channel = hsv[:,:,1]
+        v_channel = hsv[:,:,2]
         
-        # 2. Kümeleri piksel sayısına göre büyükten küçüğe sırala
-        sorted_indices = np.argsort(counts)[::-1]
+        # Sadece zifiri karanlık gölgeleri ve güneş patlamalarını yoksay
+        mask = (v_channel > 30) & (v_channel < 230) & (s_channel > 15)
+        valid_h = h_channel[mask]
         
-        best_color = "Unknown"
-        
-        # 3. Asfalt/Gölge Elemesi (Heuristic Priority)
-        for idx in sorted_indices:
-            color_bgr = centers[idx]
-            color_bgr_img = np.uint8([[color_bgr]])
-            hsv = cv2.cvtColor(color_bgr_img, cv2.COLOR_BGR2HSV)[0][0]
+        # Eğer tamponda hiç "renkli" piksel yoksa araç gerçekten renksizdir
+        if len(valid_h) < (center.shape[0] * center.shape[1] * 0.05):
+            avg_v = np.mean(v_channel)
+            if avg_v < 60: return "Black"
+            elif avg_v > 180: return "White"
+            else: return "Gray"
             
-            color_name = self._map_to_color_name(hsv)
-            
-            # En büyük kümeyi varsayılan olarak ata
-            if best_color == "Unknown":
-                best_color = color_name
-                
-            # Eğer en baskın renk Gri/Siyah ise bunu direkt kabul etme.
-            # Sıradaki kümelere bak; eğer Kırmızı, Mavi gibi "canlı" bir kaporta rengi varsa 
-            # asfaltı/gölgeyi ezip o canlı rengi tercih et.
-            if color_name not in ["Gray", "Black", "Unknown"]:
-                best_color = color_name
-                break
-                
-        return best_color
+        # Tampon renkliyse, en çok tekrar eden rengi bul
+        counts = np.bincount(valid_h)
+        dominant_h = np.argmax(counts)
+        
+        return self._map_to_color_name(dominant_h)
 
-    def _map_to_color_name(self, hsv):
-        h, s, v = hsv
-        
-        # S (Doygunluk) ve V (Parlaklık) eşik değerleri gerçek dünya ışığına göre esnetildi
-        if v < 45: return "Black"
-        if v > 190 and s < 45: return "White"
-        if 45 <= v <= 190 and s < 45: return "Gray"
-        
-        # H (Hue) renk tonları OpenCV (0-179) formatına göre düzenlendi
+    def _map_to_color_name(self, h):
         if h <= 10 or h >= 165: return "Red"
-        if 11 <= h <= 35: return "Yellow"
-        if 36 <= h <= 85: return "Green"
+        if 11 <= h <= 30: return "Yellow"
+        if 31 <= h <= 85: return "Green"
         if 86 <= h <= 135: return "Blue"
         if 136 <= h <= 164: return "Purple"
-        
         return "Unknown"

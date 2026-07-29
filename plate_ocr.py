@@ -9,14 +9,51 @@ import numpy as np
 import easyocr
 import config
 
+import re
+
 def normalize_plate_text(text: str) -> str:
-    """Türk plakalarına özel pozisyon bazlı O/0 ve I/1 düzeltmesi."""
-    text = re.sub(r"[^A-Za-z0-9]", "", text.upper())
-    if len(text) >= 5:
-        # İlk iki karakter genelde il kodudur (Rakam)
-        il_kodu = text[:2].replace('O', '0').replace('I', '1')
-        kalan = text[2:]
-        text = il_kodu + kalan
+    """Uluslararası plakaları bozmadan, sadece TR plakalarını örüntü ile düzelten akıllı fonksiyon."""
+    text = re.sub(r"[^A-Z0-9]", "", text.upper())
+    if len(text) < 5 or len(text) > 9:
+        return text
+        
+    # EasyOCR'ın kronik görsel hataları (Senin BL -> 34 hatan için L->4 eklendi)
+    char_to_num = {'B':'3', 'O':'0', 'Q':'0', 'D':'0', 'Z':'2', 'S':'5', 'G':'6', 'I':'1', 'L':'4', 'A':'4'}
+    num_to_char = {'3':'B', '0':'O', '2':'Z', '5':'S', '6':'G', '8':'B', '1':'I', '4':'A'}
+    
+    # 1. SİMÜLASYON: İlk 2 haneyi zorla rakama çevirmeyi dene
+    c1 = char_to_num.get(text[0], text[0])
+    c2 = char_to_num.get(text[1], text[1])
+    
+    # Eğer ilk iki hane rakama dönüşebildiyse, bir "İl Kodu" kontrolü yap
+    if c1.isdigit() and c2.isdigit():
+        city_code = int(c1 + c2)
+        
+        # 01-81 Türkiye il kodu aralığıdır
+        if 1 <= city_code <= 81:
+            fixed = list(text)
+            fixed[0] = c1
+            fixed[1] = c2
+            
+            # 3. Hane TR plakalarında kesinlikle harftir
+            if len(fixed) > 2:
+                fixed[2] = num_to_char.get(fixed[2], fixed[2])
+                
+            # Plakanın sonundaki rakam bloğunu tespit edip düzelt (Sağdan sola doğru)
+            for i in range(len(fixed)-1, 2, -1):
+                if fixed[i].isdigit() or char_to_num.get(fixed[i], fixed[i]).isdigit():
+                    fixed[i] = char_to_num.get(fixed[i], fixed[i])
+                else:
+                    break # Harf bloğuna (ortaya) ulaştık, döngüyü kes
+                    
+            candidate = "".join(fixed)
+            
+            # OLUŞAN YENİ METİN TÜRKİYE FORMATINA UYUYOR MU?
+            # (Örn: 34B123 -> Uyar. BLABCD -> Uymaz, yabancı kabul edilir)
+            if re.match(r"^(0[1-9]|[1-7][0-9]|8[0-1])[A-Z]{1,3}\d{2,4}$", candidate):
+                return candidate # Mükemmel eşleşme! OCR hatası matematiksel olarak düzeltildi.
+                
+    # Eğer 01-81 aralığına veya formata uymuyorsa, yabancı veya özel plakadır. DOKUNMA!
     return text
 
 def _fragments_from_results(results):
