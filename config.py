@@ -20,14 +20,13 @@ DEBUG_DIR = BASE_DIR / "debug_crops"
 LOG_DIR = BASE_DIR / "logs"
 
 # Dizinleri otomatik oluştur
-for d in [INPUT_DIR, OUTPUT_DIR, MODEL_DIR, DEBUG_DIR, LOG_DIR]:
+for d in [INPUT_DIR, OUTPUT_DIR, MODEL_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 VIDEO_PATH = str(INPUT_DIR / "araba.mp4")
 OUTPUT_VIDEO_PATH = str(OUTPUT_DIR / "output.mp4")
 MODEL_PATH = str(MODEL_DIR / "yolov8n.pt")
 CASCADE_PATH = "haarcascade_russian_plate_number.xml"
-CSV_LOG_PATH = str(LOG_DIR / "parking_log.csv")
 
 # ==========================================
 # 2. MODEL & DETECTION (YOLO Ayarları)
@@ -190,24 +189,9 @@ ALLOW_DOUBLE_LETTER = True
 ALLOW_TRIPLE_LETTER = True
 VERIFY_CITY_CODE = True
 
-# ==========================================
-# 15. QDRANT & RE-ID (Çoklu Kamera ve Vektör Kaydı)
-# ==========================================
-# Kör nokta (kolon/rampa) çözümü ve çoklu kamera Cosine Similarity altyapısı[cite: 2].
-QDRANT_STORAGE_PATH = "local_qdrant"
-COLLECTION_NAME = "vehicle_embeddings"
-
-# HSV renk histogramından elde edilen matematiksel parmak izi
-HUE_BINS = 30
-SATURATION_BINS = 32
-VECTOR_SIZE = HUE_BINS * SATURATION_BINS 
-
-HANDOFF_TIME_WINDOW_SECONDS = 120
-SIMILARITY_THRESHOLD = 0.80
-REFRESH_INTERVAL_SECONDS = 5.0
 
 # ==========================================
-# 16. STATE MACHINE (Durum Makinesi)
+# 15. STATE MACHINE (Durum Makinesi)
 # ==========================================
 class TrackState(Enum):
     SEARCHING = "SEARCHING"

@@ -9,10 +9,9 @@ class VehicleColorEstimator:
         if crop is None or crop.size == 0:
             return "Unknown"
 
-        # AGRESİF KIRPMA (Sadece kaporta ve tampona odaklan)
-        # Camları (Üst %55) ve Asfaltı (Alt %10) tamamen çöpe at!
+        # Kameranın sadece arabanın gövdesine odaklanması için merkez kırpma
         h, w = crop.shape[:2]
-        center = crop[int(h*0.55):int(h*0.90), int(w*0.3):int(w*0.7)]
+        center = crop[int(h*0.3):int(h*0.8), int(w*0.3):int(w*0.7)]
         
         if center.size == 0: 
             center = crop
@@ -22,18 +21,20 @@ class VehicleColorEstimator:
         s_channel = hsv[:,:,1]
         v_channel = hsv[:,:,2]
         
-        # Sadece zifiri karanlık gölgeleri ve güneş patlamalarını yoksay
-        mask = (v_channel > 30) & (v_channel < 230) & (s_channel > 15)
+        # İŞİN SIRRI BURADA: Saturation (Doygunluk) limitini 15'ten 50'ye çıkardık!
+        # Gökyüzü yansımaları ve asfaltın o soğuk "mavimsi" griliğini tamamen çöpe atıyoruz.
+        mask = (v_channel > 30) & (v_channel < 230) & (s_channel > 50)
         valid_h = h_channel[mask]
         
-        # Eğer tamponda hiç "renkli" piksel yoksa araç gerçekten renksizdir
-        if len(valid_h) < (center.shape[0] * center.shape[1] * 0.05):
+        # YÜZDE ORANI: Eğer kameradaki görüntünün %10'undan fazlası GERÇEK, CANLI bir renk içermiyorsa 
+        # bu araç kesinlikle renksizdir (Gölgeleri renk sanmayı bırakır)
+        if len(valid_h) < (center.shape[0] * center.shape[1] * 0.10):
             avg_v = np.mean(v_channel)
             if avg_v < 60: return "Black"
-            elif avg_v > 180: return "White"
+            elif avg_v > 175: return "White"
             else: return "Gray"
             
-        # Tampon renkliyse, en çok tekrar eden rengi bul
+        # Araç gerçekten renkliyse en çok geçen tonu bul
         counts = np.bincount(valid_h)
         dominant_h = np.argmax(counts)
         
@@ -42,7 +43,7 @@ class VehicleColorEstimator:
     def _map_to_color_name(self, h):
         if h <= 10 or h >= 165: return "Red"
         if 11 <= h <= 30: return "Yellow"
-        if 31 <= h <= 85: return "Green"
-        if 86 <= h <= 135: return "Blue"
+        if 31 <= h <= 80: return "Green"
+        if 81 <= h <= 135: return "Blue"
         if 136 <= h <= 164: return "Purple"
         return "Unknown"

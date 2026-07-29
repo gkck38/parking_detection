@@ -1,135 +1,75 @@
 import threading
-import csv
-import os
 from datetime import datetime
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
-import numpy as np
 import config
-
-from reid_core import AracAnalizMotoru, QdrantReIDYoneticisi 
-
-@dataclass
-class VehiclePlateInfo:
-    plate: str | None = None
-    confidence: float = 0.0
-    color: str | None = None
-    entry_time: datetime = field(default_factory=datetime.now)
-    locked: bool = False
-    candidate_scores: dict = field(default_factory=dict)
-    ocr_pending: bool = False
+from vehicle_color import VehicleColorEstimator
 
 class VehiclePlateStore:
-    def __init__(self, ocr_engine, kamera_id: str):
+    def __init__(self, ocr_engine, kamera_id):
         self.ocr = ocr_engine
         self.kamera_id = kamera_id
+        self.color_estimator = VehicleColorEstimator()
         
-        self.info = {}  
-        self.reid_db = QdrantReIDYoneticisi()
-        self.analiz = AracAnalizMotoru()
-        
+        self.info = {}
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=config.MAX_OCR_JOBS_IN_FLIGHT)
         self.jobs_in_flight = 0
         
-        # CSV / Tablo log dosyasının var olduğundan ve başlıkların yazıldığından emin ol
-        if not os.path.exists(config.CSV_LOG_PATH):
-            with open(config.CSV_LOG_PATH, mode='w', newline='', encoding='utf-8') as f:
-                writer = csv.writer(f)
-                writer.writerow(config.CSV_HEADERS)
+        # DİKKAT: CSV veya loglama işlemleri patronun isteği üzerine tamamen silindi.
+        # os.path.exists(config.CSV_LOG_PATH) bloğu kazındı. Sistem sadece bellekte (RAM) çalışır.
 
-    def clear_lost_track(self, track_id: int):
-        with self.lock:
-            if track_id in self.info:
-                del self.info[track_id]
-
-    def get_best_plate(self, track_id: int):
-        info = self.info.get(track_id)
-        if info and info.locked:
-            return info.plate
-        return None
-
-    def run_ocr_task(self, track_id: int, crop: np.ndarray):
+    def run_ocr_task(self, track_id, crop):
         with self.lock:
             if track_id not in self.info:
-                self.info[track_id] = VehiclePlateInfo()
+                # Artık reads listesi değil, skor puanlarını toplayacağımız 'scores' sözlüğü var
+                self.info[track_id] = {"plate": None, "locked": False, "pending": False, "scores": {}}
             
             info = self.info[track_id]
-            
-            if info.locked or info.ocr_pending or self.jobs_in_flight >= config.MAX_OCR_JOBS_IN_FLIGHT:
+            if info["locked"] or info["pending"] or self.jobs_in_flight >= config.MAX_OCR_JOBS_IN_FLIGHT:
                 return
 
-            info.ocr_pending = True
+            info["pending"] = True
             self.jobs_in_flight += 1
-            crop_copy = crop.copy()
 
-        # Thread kullanmadan doğrudan fonksiyonu çağır
-        self._ocr_worker(track_id, crop_copy)
+        self._worker(track_id, crop)
 
-    def _ocr_worker(self, track_id: int, crop_copy: np.ndarray):
-        try:
-            raw_text, raw_conf = self.ocr.read_best(crop_copy)
-        except Exception:
-            raw_text, raw_conf = None, -1.0
-
+    def _worker(self, track_id, crop):
+        text, conf = self.ocr.read_best(crop)
+        
         with self.lock:
             self.jobs_in_flight = max(0, self.jobs_in_flight - 1)
             info = self.info.get(track_id)
             if not info: return
             
-            info.ocr_pending = False
+            info["pending"] = False
 
-            if not raw_text: 
-                return
-            
-            # Sadece boşlukları ve özel karakterleri at, uluslararası formata izin ver
-            clean_text = "".join(ch for ch in raw_text if ch.isalnum()).upper()
-            
-            if len(clean_text) < 4 or len(clean_text) > 12:
-                return
-
-            if clean_text not in info.candidate_scores:
-                # Hem güven skorunu hem de o plakanın kaç kere okunduğunu (frekans) tutuyoruz
-                info.candidate_scores[clean_text] = {"score": 0.0, "count": 0}
-            
-            # Skorlama ve Frekans artırımı
-            add_score = raw_conf if raw_conf > 0 else 0.5
-            info.candidate_scores[clean_text]["score"] += add_score
-            info.candidate_scores[clean_text]["count"] += 1
-
-            # En yüksek toplam skora sahip plakayı bul
-            best_candidate = max(info.candidate_scores, key=lambda k: info.candidate_scores[k]["score"])
-            best_data = info.candidate_scores[best_candidate]
-            
-            info.plate = best_candidate
-            info.confidence = best_data["score"]
-
-            # PLAKA KİLİTLEME ŞARTI (Temporal Consensus - Zaman Tabanlı Doğrulama)
-            # Bir plakanın kilitlenmesi için en az 3 farklı karede tutarlı okunmuş olması gerekir.
-            if best_data["count"] >= 3 and best_data["score"] >= 1.5 and not info.locked:
-                info.locked = True
+            # Sıfırdan büyük güven skoru aldıysa değerlendirmeye al
+            if text and conf > 0:
+                if text not in info["scores"]:
+                    info["scores"][text] = 0.0
                 
-                # Aracın rengini ve vektör parmak izini çıkar
-                vektor, renk = self.analiz.analiz_et(crop_copy)
-                info.color = renk
-                giris_saati_str = info.entry_time.strftime("%Y-%m-%d %H:%M:%S")
+                # Gelen metnin güven skorunu havuza ekle
+                info["scores"][text] += conf
                 
-                print(f"\n[SİSTEM ONAYI] ID: #{track_id} | Kesinleşen Plaka: {best_candidate} ({best_data['count']} karede doğrulandı) | Renk: {renk}")
+                # KALİTE OYLAMASI: Toplam skor 1.20'yi geçerse kilitlenir. 
+                # (Çöp okumalar engel teşkil etmez)
+                if info["scores"][text] >= 1.20 and not info["locked"]:
+                    info["locked"] = True
+                    info["plate"] = text
+                    
+                    # Renk hesabı işlemciyi yormamak için sadece kilitlenme anında 1 kere yapılır
+                    renk = self.color_estimator.estimate(crop)
+                    info["color"] = renk
+                    
+                    print(f"\n[SİSTEM ONAYI] ID: #{track_id} | Plaka: {text} | Renk: {renk}")
 
-                # 1. Tabloya (CSV / Veritabanı) Kayıt Ekleme
-                with open(config.CSV_LOG_PATH, mode='a', newline='', encoding='utf-8') as f:
-                    writer = csv.writer(f)
-                    writer.writerow([track_id, best_candidate, renk, giris_saati_str, "GIRDI"])
+    def get_plate_info(self, track_id):
+        return self.info.get(track_id)
 
-                # 2. Qdrant Vektör Veritabanına Kayıt
-                self.reid_db.arac_kaydet(
-                    plaka=best_candidate,
-                    kamera_id=self.kamera_id,
-                    renk=renk,
-                    giris_saati=giris_saati_str,
-                    vektor=vektor
-                )
+    def clear_lost_track(self, track_id):
+        # Araç ekrandan çıkınca RAM'den temizle, bellek şişmesin
+        with self.lock:
+            if track_id in self.info:
+                del self.info[track_id]
 
     def shutdown(self):
-        self.executor.shutdown(wait=True)
-        self.reid_db.kapat()
+        # Diske yazma veya DB olmadığı için kapatılacak bir şey yok
+        pass

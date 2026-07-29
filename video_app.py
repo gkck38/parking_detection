@@ -65,13 +65,16 @@ class SmartParkingApp:
                     self.plate_store.run_ocr_task(track_id, crop)
                     
                 # Arayüz Çizimi
-                plate_info = self.plate_store.info.get(track_id)
-                if plate_info and plate_info.locked:
-                    label = f"ID: {plate_info.plate} | {plate_info.color}"
-                    color = (0, 255, 0) # Yeşil (Plaka Okundu)
+                # Arayüz Çizimi
+                plate_info = self.plate_store.get_plate_info(track_id)
+                if plate_info and plate_info.get("locked"):
+                    # Artık RAM'den anında rengi de çekiyoruz
+                    atanan_renk = plate_info.get("color", "Unknown")
+                    label = f"ID: {track_id} | {plate_info['plate']} | {atanan_renk}"
+                    color = (0, 255, 0) # Yeşil
                 else:
                     label = f"Taraniyor... #{track_id}"
-                    color = (0, 165, 255) # Turuncu (Bekliyor)
+                    color = (0, 165, 255) # Turuncu
                     
                 cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                 cv2.putText(frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
