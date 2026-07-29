@@ -57,7 +57,7 @@ MIN_TRACK_FRAMES = 5
 # 4. OCR (Optik Karakter Tanıma ve Karar Motoru)
 # ==========================================
 OCR_INTERVAL = 1
-MAX_OCR_JOBS_IN_FLIGHT = 5
+MAX_OCR_JOBS_IN_FLIGHT = 2
 MIN_PLATE_SAMPLES = 1
 SAMPLE_WINDOW = 10
 MIN_CONSENSUS_RATIO = 0.40
@@ -82,8 +82,8 @@ MAX_PLATE_ANGLE = 30
 MIN_ASPECT_RATIO = 1.5
 MAX_ASPECT_RATIO = 7.0
 MAX_CANDIDATES = 3
-MAX_CANDIDATE_REGIONS = 3
-MAX_VARIANTS_PER_CANDIDATE = 3
+MAX_CANDIDATE_REGIONS = 1
+MAX_VARIANTS_PER_CANDIDATE = 1
 
 # ==========================================
 # 6. IMAGE PROCESSING (Görüntü Ön İşleme)
@@ -167,7 +167,7 @@ SHOW_PLATE_SCORE = False
 # 12. PERFORMANCE (Donanım ve İplik Yönetimi)
 # ==========================================
 # Hızdan önce doğruluk: İşlemci yorgunluğunu %80 azaltmak ve OCR'a %100 okuma payı bırakmak için 3 FPS'e sabitlendi[cite: 1].
-TARGET_FPS = 3             
+TARGET_FPS = 15             
 USE_CUDA = True
 USE_FP16 = True
 ENABLE_TORCH_COMPILE = False

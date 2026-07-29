@@ -63,7 +63,8 @@ class VehiclePlateStore:
             self.jobs_in_flight += 1
             crop_copy = crop.copy()
 
-        self.executor.submit(self._ocr_worker, track_id, crop_copy)
+        # Thread kullanmadan doğrudan fonksiyonu çağır
+        self._ocr_worker(track_id, crop_copy)
 
     def _ocr_worker(self, track_id: int, crop_copy: np.ndarray):
         try:
@@ -81,40 +82,46 @@ class VehiclePlateStore:
             if not raw_text: 
                 return
             
-            # Temizlik: Boşlukları ve özel karakterleri at, büyük harfe çevir
+            # Sadece boşlukları ve özel karakterleri at, uluslararası formata izin ver
             clean_text = "".join(ch for ch in raw_text if ch.isalnum()).upper()
             
-            if len(clean_text) < 5 or len(clean_text) > 10:
+            if len(clean_text) < 4 or len(clean_text) > 12:
                 return
 
             if clean_text not in info.candidate_scores:
-                info.candidate_scores[clean_text] = 0.0
+                # Hem güven skorunu hem de o plakanın kaç kere okunduğunu (frekans) tutuyoruz
+                info.candidate_scores[clean_text] = {"score": 0.0, "count": 0}
             
-            # Skorlama
+            # Skorlama ve Frekans artırımı
             add_score = raw_conf if raw_conf > 0 else 0.5
-            info.candidate_scores[clean_text] += add_score
+            info.candidate_scores[clean_text]["score"] += add_score
+            info.candidate_scores[clean_text]["count"] += 1
 
-            best_candidate = max(info.candidate_scores, key=info.candidate_scores.get)
+            # En yüksek toplam skora sahip plakayı bul
+            best_candidate = max(info.candidate_scores, key=lambda k: info.candidate_scores[k]["score"])
+            best_data = info.candidate_scores[best_candidate]
+            
             info.plate = best_candidate
-            info.confidence = info.candidate_scores[best_candidate]
+            info.confidence = best_data["score"]
 
-            # PLAKA KİLİTLEME VE TABLOYA YAZMA ŞARTI (Daha esnek hale getirildi)
-            if info.candidate_scores[best_candidate] >= 0.5 and not info.locked:
+            # PLAKA KİLİTLEME ŞARTI (Temporal Consensus - Zaman Tabanlı Doğrulama)
+            # Bir plakanın kilitlenmesi için en az 3 farklı karede tutarlı okunmuş olması gerekir.
+            if best_data["count"] >= 3 and best_data["score"] >= 1.5 and not info.locked:
                 info.locked = True
                 
-                # Aracın rengini ve vektör parmak izini çıkar[cite: 2]
+                # Aracın rengini ve vektör parmak izini çıkar
                 vektor, renk = self.analiz.analiz_et(crop_copy)
                 info.color = renk
                 giris_saati_str = info.entry_time.strftime("%Y-%m-%d %H:%M:%S")
                 
-                print(f"\n[TABLOYA YAZILIYOR] ID: #{track_id} | Plaka: {best_candidate} | Renk: {renk} | Saat: {giris_saati_str}")
+                print(f"\n[SİSTEM ONAYI] ID: #{track_id} | Kesinleşen Plaka: {best_candidate} ({best_data['count']} karede doğrulandı) | Renk: {renk}")
 
                 # 1. Tabloya (CSV / Veritabanı) Kayıt Ekleme
                 with open(config.CSV_LOG_PATH, mode='a', newline='', encoding='utf-8') as f:
                     writer = csv.writer(f)
                     writer.writerow([track_id, best_candidate, renk, giris_saati_str, "GIRDI"])
 
-                # 2. Qdrant Vektör Veritabanına Kayıt (Multi-Camera için hazır)[cite: 2]
+                # 2. Qdrant Vektör Veritabanına Kayıt
                 self.reid_db.arac_kaydet(
                     plaka=best_candidate,
                     kamera_id=self.kamera_id,
