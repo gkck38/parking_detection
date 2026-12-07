@@ -1,75 +1,88 @@
+"""
+Araç bazında plaka okuma durumunu tutar ve OCR işlerini arka planda yürütür.
+
+Her iz (track) için okunan metinlerin skorları biriktirilir; aynı metin
+config.PLATE_LOCK_SCORE eşiğini geçtiğinde plaka "kilitlenir" ve o araç için
+OCR durdurulur. Veriler yalnızca bellekte tutulur.
+"""
 import threading
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+
 import config
 from vehicle_color import VehicleColorEstimator
 
+
 class VehiclePlateStore:
-    def __init__(self, ocr_engine, kamera_id):
+    def __init__(self, ocr_engine, camera_id: str, async_ocr: bool = True):
         self.ocr = ocr_engine
-        self.kamera_id = kamera_id
+        self.camera_id = camera_id
         self.color_estimator = VehicleColorEstimator()
-        
+
         self.info = {}
         self.lock = threading.Lock()
         self.jobs_in_flight = 0
-        
-        # DİKKAT: CSV veya loglama işlemleri patronun isteği üzerine tamamen silindi.
-        # os.path.exists(config.CSV_LOG_PATH) bloğu kazındı. Sistem sadece bellekte (RAM) çalışır.
 
-    def run_ocr_task(self, track_id, crop):
+        # EasyOCR okuyucusu iş parçacığı güvenli olmadığından tek işçi kullanılır.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr") if async_ocr else None
+
+    def submit(self, track_id: int, crop):
+        """İz için plaka henüz kilitlenmediyse OCR işi kuyruğa ekler."""
         with self.lock:
-            if track_id not in self.info:
-                # Artık reads listesi değil, skor puanlarını toplayacağımız 'scores' sözlüğü var
-                self.info[track_id] = {"plate": None, "locked": False, "pending": False, "scores": {}}
-            
-            info = self.info[track_id]
+            info = self.info.setdefault(
+                track_id, {"plate": None, "color": None, "locked": False, "pending": False, "scores": {}}
+            )
             if info["locked"] or info["pending"] or self.jobs_in_flight >= config.MAX_OCR_JOBS_IN_FLIGHT:
                 return
-
             info["pending"] = True
             self.jobs_in_flight += 1
 
-        self._worker(track_id, crop)
+        # Ana döngü kareyi değiştirmeye devam edeceği için kesitin kopyası gönderilir.
+        crop = crop.copy()
+        if self._executor is None:
+            self._worker(track_id, crop)
+        else:
+            self._executor.submit(self._worker, track_id, crop)
 
-    def _worker(self, track_id, crop):
-        text, conf = self.ocr.read_best(crop)
-        
+    def _worker(self, track_id: int, crop):
+        try:
+            text, conf = self.ocr.read_best(crop)
+        except Exception as exc:
+            print(f"[HATA] OCR başarısız (ID #{track_id}): {exc}")
+            text, conf = None, -1.0
+
+        newly_locked = False
         with self.lock:
             self.jobs_in_flight = max(0, self.jobs_in_flight - 1)
             info = self.info.get(track_id)
-            if not info: return
-            
+            if info is None:  # İz bu arada silinmiş
+                return
             info["pending"] = False
 
-            # Sıfırdan büyük güven skoru aldıysa değerlendirmeye al
-            if text and conf > 0:
-                if text not in info["scores"]:
-                    info["scores"][text] = 0.0
-                
-                # Gelen metnin güven skorunu havuza ekle
-                info["scores"][text] += conf
-                
-                # KALİTE OYLAMASI: Toplam skor 1.20'yi geçerse kilitlenir. 
-                # (Çöp okumalar engel teşkil etmez)
-                if info["scores"][text] >= 1.20 and not info["locked"]:
+            if text and conf > 0 and not info["locked"]:
+                info["scores"][text] = info["scores"].get(text, 0.0) + conf
+                if info["scores"][text] >= config.PLATE_LOCK_SCORE:
                     info["locked"] = True
                     info["plate"] = text
-                    
-                    # Renk hesabı işlemciyi yormamak için sadece kilitlenme anında 1 kere yapılır
-                    renk = self.color_estimator.estimate(crop)
-                    info["color"] = renk
-                    
-                    print(f"\n[SİSTEM ONAYI] ID: #{track_id} | Plaka: {text} | Renk: {renk}")
+                    newly_locked = True
 
-    def get_plate_info(self, track_id):
-        return self.info.get(track_id)
+        if newly_locked:
+            # Renk yalnızca kilitlenme anında bir kez hesaplanır.
+            color = self.color_estimator.estimate(crop)
+            with self.lock:
+                if track_id in self.info:
+                    self.info[track_id]["color"] = color
+            print(f"[ONAY] {self.camera_id} | ID #{track_id} | Plaka: {text} | Renk: {color}")
 
-    def clear_lost_track(self, track_id):
-        # Araç ekrandan çıkınca RAM'den temizle, bellek şişmesin
+    def get_plate_info(self, track_id: int):
+        """İzin durumunun bir kopyasını döndürür (yoksa None)."""
         with self.lock:
-            if track_id in self.info:
-                del self.info[track_id]
+            info = self.info.get(track_id)
+            return dict(info) if info else None
+
+    def clear_track(self, track_id: int):
+        with self.lock:
+            self.info.pop(track_id, None)
 
     def shutdown(self):
-        # Diske yazma veya DB olmadığı için kapatılacak bir şey yok
-        pass
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 
 # Virtual environments
 otopark_env/
@@ -9,12 +10,14 @@ otopark_env/
 venv/
 env/
 
-# Local runtime I/O
+# Local runtime I/O (videolar depoya eklenmez)
 input/
 output/
+debug_crops/
+logs/
 
 # OS/editor
 .DS_Store
 Thumbs.db
 .vscode/
-debug_crops/
+.idea/

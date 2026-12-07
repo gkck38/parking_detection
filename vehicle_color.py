@@ -1,49 +1,53 @@
+"""HSV histogramına dayalı basit araç rengi tahmini."""
 import cv2
 import numpy as np
 
-class VehicleColorEstimator:
-    def __init__(self):
-        pass
 
-    def estimate(self, crop):
+class VehicleColorEstimator:
+    # Bu doygunluğun altındaki pikseller renksiz (gri tonlu) kabul edilir;
+    # gökyüzü yansımaları ve asfalt griliği böylece elenir.
+    MIN_SATURATION = 50
+    MIN_VALUE = 30
+    MAX_VALUE = 230
+    # Renkli piksel oranı bunun altındaysa araç akromatik (siyah/gri/beyaz) sayılır.
+    MIN_CHROMATIC_RATIO = 0.10
+
+    def estimate(self, crop) -> str:
         if crop is None or crop.size == 0:
             return "Unknown"
 
-        # Kameranın sadece arabanın gövdesine odaklanması için merkez kırpma
+        # Arka planı ve camları dışarıda bırakmak için gövde merkezine odaklan
         h, w = crop.shape[:2]
-        center = crop[int(h*0.3):int(h*0.8), int(w*0.3):int(w*0.7)]
-        
-        if center.size == 0: 
+        center = crop[int(h * 0.3):int(h * 0.8), int(w * 0.3):int(w * 0.7)]
+        if center.size == 0:
             center = crop
-        
-        hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV)
-        h_channel = hsv[:,:,0]
-        s_channel = hsv[:,:,1]
-        v_channel = hsv[:,:,2]
-        
-        # İŞİN SIRRI BURADA: Saturation (Doygunluk) limitini 15'ten 50'ye çıkardık!
-        # Gökyüzü yansımaları ve asfaltın o soğuk "mavimsi" griliğini tamamen çöpe atıyoruz.
-        mask = (v_channel > 30) & (v_channel < 230) & (s_channel > 50)
-        valid_h = h_channel[mask]
-        
-        # YÜZDE ORANI: Eğer kameradaki görüntünün %10'undan fazlası GERÇEK, CANLI bir renk içermiyorsa 
-        # bu araç kesinlikle renksizdir (Gölgeleri renk sanmayı bırakır)
-        if len(valid_h) < (center.shape[0] * center.shape[1] * 0.10):
-            avg_v = np.mean(v_channel)
-            if avg_v < 60: return "Black"
-            elif avg_v > 175: return "White"
-            else: return "Gray"
-            
-        # Araç gerçekten renkliyse en çok geçen tonu bul
-        counts = np.bincount(valid_h)
-        dominant_h = np.argmax(counts)
-        
-        return self._map_to_color_name(dominant_h)
 
-    def _map_to_color_name(self, h):
-        if h <= 10 or h >= 165: return "Red"
-        if 11 <= h <= 30: return "Yellow"
-        if 31 <= h <= 80: return "Green"
-        if 81 <= h <= 135: return "Blue"
-        if 136 <= h <= 164: return "Purple"
-        return "Unknown"
+        hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV)
+        h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+        mask = (v_ch > self.MIN_VALUE) & (v_ch < self.MAX_VALUE) & (s_ch > self.MIN_SATURATION)
+        valid_h = h_ch[mask]
+
+        if valid_h.size < center.shape[0] * center.shape[1] * self.MIN_CHROMATIC_RATIO:
+            avg_v = float(np.mean(v_ch))
+            if avg_v < 60:
+                return "Black"
+            if avg_v > 175:
+                return "White"
+            return "Gray"
+
+        dominant_h = int(np.argmax(np.bincount(valid_h)))
+        return self.hue_to_name(dominant_h)
+
+    @staticmethod
+    def hue_to_name(h: int) -> str:
+        """OpenCV hue değerini (0-179) renk adına çevirir."""
+        if h <= 10 or h >= 165:
+            return "Red"
+        if h <= 30:
+            return "Yellow"
+        if h <= 80:
+            return "Green"
+        if h <= 135:
+            return "Blue"
+        return "Purple"

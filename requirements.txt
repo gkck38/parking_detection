@@ -1,21 +1,18 @@
-# Görüntü Ön İşleme ve Geometrik Analiz
+# Görüntü işleme
 opencv-python>=4.8.0
 
-# Nesne ve Araç Tespiti[cite: 18]
+# Araç tespiti (YOLOv8)
 ultralytics>=8.1.0
 
-# Araç Takibi (ByteTrack) ve Bounding Box Görselleştirme[cite: 18]
-supervision>=0.19.0
+# Araç takibi (ByteTrack). sv.ByteTrack 0.30 sürümünde kaldırılacağı için üst sınır var.
+supervision>=0.19.0,<0.30
 
-# Plaka Okuma (OCR) Motoru[cite: 17, 18]
+# Plaka okuma (OCR)
 easyocr>=1.7.0
 
-# Kör Nokta Çözümü (Re-ID) ve Vektör Veritabanı[cite: 18]
-qdrant-client>=1.8.0
-
-# OpenCV ve EasyOCR Çakışmalarını Önlemek İçin Stabil Numpy Sürümü
+# EasyOCR ile uyumlu numpy sürümü
 numpy<2.0
 
-# Makine Öğrenmesi Çekirdek Kütüphaneleri
+# Derin öğrenme çekirdeği (GPU için pytorch.org'daki CUDA'lı kurulum önerilir)
 torch
 torchvision
